@@ -5,7 +5,7 @@ Usage:
 
 Run with no argument to get a file picker.
 """
-__version__ = "0.2.5"
+__version__ = "0.3.0"
 import os
 import sys
 import traceback

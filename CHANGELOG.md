@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.0 — 2026-05-02
+
+### Changed — LIFT reader is now self-contained
+
+- `lift_api.py` no longer imports `LiftXML` from the desktop app's
+  `lift.py` (`../azt/io_put/lift.py`). That file was never designed to
+  be consumed externally: it pulls in `utilities`, `backend`, `io_put`,
+  `langtags`, `i18n`, `xmletfns`, `xmlfns`, etc. — most of which the
+  viewer never uses, and all of which break in subtle ways when the
+  desktop app is refactored. Replaced with a pure-stdlib reader
+  (`xml.etree.ElementTree`) defined in `lift_api.py`, exposing the
+  surface the viewer actually uses: `LiftXML.entries / entrydict /
+  analangs / glosslangs / senses / sensesbyps / pss`, plus
+  `entry.lx/lc.textvaluebylang`, `sense.psvalue / glossbylang /
+  getentry`, and `entry.node` for raw-XML rendering.
+- `lift_test.py`: dropped the `sys.path` hack and the
+  `from lift import LiftXML` line; it now does
+  `from lift_api import LiftXML`.
+- The `lift.py` symlink (`-> ../azt/io_put/lift.py`) is now dead
+  weight; safe to delete.
+
 ## 0.2.5 — 2026-05-01
 
 ### Fixed — sister-app wiring brought in line with `README_NewClient.txt`

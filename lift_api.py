@@ -1,19 +1,198 @@
-"""Wrapper that exposes the agenda.xml API on top of azt's LiftXML.
+"""Self-contained LIFT reader + facade for azt-viewer.
 
-The symlinked ``lift.py`` lives inside the ``azt`` source tree and pulls in
-``utilities``, ``backend``, ``io_put`` etc. We add the azt root to sys.path so
-those imports resolve when the viewer runs from this directory.
+This module used to import ``LiftXML`` from the desktop app's ``lift.py``
+(via a symlink and a sys.path hack), but that pulled in ``utilities``,
+``backend``, ``io_put``, language-tag tables, etc. — none of which the
+viewer needs. This file now reads LIFT XML directly with
+``xml.etree.ElementTree`` and exposes only the surface ``LiftAPI`` (and
+``main.py``) actually uses.
+
+Surface kept compatible with the old wrapper:
+    LiftXML(filename, analang=None)
+        .entries, .entrydict, .analangs, .glosslangs,
+        .senses, .sensesbyps, .pss
+    Entry
+        .id (= attribute), .guid, .get(name),
+        .lx.textvaluebylang(lang), .lc.textvaluebylang(lang),
+        .senses, .node
+    Sense
+        .id, .psvalue(), .glossbylang(lang),
+        .getentry(), .node
 """
+import collections
 import os
-import sys
 import xml.etree.ElementTree as ET
 
-_AZT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'azt'))
-if _AZT_ROOT not in sys.path:
-    sys.path.insert(0, _AZT_ROOT)
 
-from lift import LiftXML  # noqa: E402
+def _form_text(form_parent_node):
+    """Return {lang: text} for every <form> child of a node."""
+    out = {}
+    if form_parent_node is None:
+        return out
+    for f in form_parent_node.findall('form'):
+        lang = f.get('lang')
+        if not lang:
+            continue
+        t = f.findtext('text')
+        if t is not None:
+            out[lang] = t
+    return out
 
+
+class _FormHolder:
+    """Stand-in for the old Lexeme/Citation FormParent objects.
+
+    Only ``textvaluebylang(lang)`` is used by the viewer.
+    """
+    __slots__ = ('forms',)
+
+    def __init__(self, node):
+        self.forms = _form_text(node)
+
+    def textvaluebylang(self, lang=None):
+        if lang is None:
+            # Old behavior fell back to a default analang; viewer always
+            # passes one. Return any value if asked without a lang.
+            if not self.forms:
+                return None
+            return next(iter(self.forms.values()))
+        return self.forms.get(lang)
+
+
+class Sense:
+    __slots__ = ('node', '_node', 'id', 'parent_entry', '_glosses')
+
+    def __init__(self, node, parent_entry):
+        self.node = node
+        self._node = node  # legacy alias
+        self.id = node.get('id', '')
+        self.parent_entry = parent_entry
+        # {lang: [text, ...]} — multiple glosses per lang are valid in LIFT.
+        gd = collections.defaultdict(list)
+        for g in node.findall('gloss'):
+            lang = g.get('lang')
+            if not lang:
+                continue
+            t = g.findtext('text')
+            if t:
+                gd[lang].append(t)
+        self._glosses = dict(gd)
+
+    def psvalue(self):
+        gi = self.node.find('grammatical-info')
+        if gi is None:
+            return None
+        return gi.get('value')
+
+    def glossbylang(self, lang):
+        gs = self._glosses.get(lang)
+        if not gs:
+            return None
+        return gs[0]
+
+    def getentry(self):
+        return self.parent_entry
+
+
+class Entry:
+    __slots__ = ('node', '_node', 'guid', 'lx', 'lc', 'senses')
+
+    def __init__(self, node):
+        self.node = node
+        self._node = node
+        self.guid = node.get('guid', '')
+        self.lx = _FormHolder(node.find('lexical-unit'))
+        self.lc = _FormHolder(node.find('citation'))
+        self.senses = [Sense(s, self) for s in node.findall('sense')]
+
+    def get(self, name, default=None):
+        return self.node.get(name, default)
+
+    @property
+    def id(self):
+        return self.node.get('id', '')
+
+
+class LiftXML:
+    """Minimal pure-stdlib LIFT reader.
+
+    Parses the file once on construction and pre-computes the indexes the
+    viewer needs (entrydict, sensesbyps, pss, analangs, glosslangs).
+    """
+
+    def __init__(self, filename, analang=None):
+        self.filename = str(filename)
+        self.analang = analang
+        tree = ET.parse(self.filename)
+        self.nodes = tree.getroot()  # <lift> root
+
+        self.entries = [Entry(e) for e in self.nodes.findall('entry')]
+        self.entrydict = {e.guid: e for e in self.entries if e.guid}
+        self.senses = [s for e in self.entries for s in e.senses]
+
+        self.glosslangs = self._collect_glosslangs()
+        self.analangs = self._collect_analangs(analang)
+
+        # POS list, most-common first.
+        ps_counts = collections.Counter(
+            s.psvalue() for s in self.senses if s.psvalue()
+        )
+        self.pss = [p for p, _ in ps_counts.most_common()]
+        self.sensesbyps = {
+            ps: [s for s in self.senses if s.psvalue() == ps]
+            for ps in self.pss
+        }
+
+    # ---- language discovery ------------------------------------------
+
+    def _collect_glosslangs(self):
+        """Languages that show up on <gloss>/<definition> forms."""
+        c = collections.Counter()
+        for s in self.senses:
+            for lang in s._glosses.keys():
+                c[lang] += 1
+            for d in s.node.findall('definition'):
+                for f in d.findall('form'):
+                    lang = f.get('lang')
+                    if lang:
+                        c[lang] += 1
+        return [lang for lang, _ in c.most_common()]
+
+    def _collect_analangs(self, analang_hint):
+        """Languages that show up on lexical-unit / citation forms.
+
+        Filter out anything that's clearly an audio/phonetic side-channel
+        (``-Zxxx-x-…`` private-use subtags the suite uses for audio etc.)
+        or that looks like a filename rather than a tag.
+        """
+        c = collections.Counter()
+        for e in self.entries:
+            for lang in e.lx.forms.keys():
+                c[lang] += 1
+            for lang in e.lc.forms.keys():
+                c[lang] += 1
+        ordered = [lang for lang, _ in c.most_common()
+                   if self._looks_like_lang_tag(lang)
+                   and lang not in self.glosslangs]
+        if analang_hint and analang_hint in ordered:
+            ordered.remove(analang_hint)
+            ordered.insert(0, analang_hint)
+        return ordered
+
+    @staticmethod
+    def _looks_like_lang_tag(tag):
+        if not tag or len(tag) > 35:
+            return False
+        # BCP-47-ish: letters, digits, hyphens.
+        for ch in tag:
+            if not (ch.isalnum() or ch == '-'):
+                return False
+        return True
+
+
+# ---------------------------------------------------------------------------
+# Facade matching the agenda.xml method list.
+# ---------------------------------------------------------------------------
 
 _SEMDOM_TRAIT_NAMES = ('semantic-domain-ddp4', 'semantic-domain', 'domain-type')
 
@@ -42,7 +221,7 @@ class LiftAPI:
 
     def getEntryById(self, id_):
         for e in self.lift.entries:
-            if getattr(e, 'id', None) == id_ or e.get('id') == id_:
+            if e.id == id_:
                 return e
         return None
 
@@ -69,37 +248,27 @@ class LiftAPI:
 
     # ---- POS -------------------------------------------------------------
     def getAllPOS(self):
-        from collections import Counter
-        counts = Counter(s.psvalue() for s in self.lift.senses if s.psvalue())
+        counts = collections.Counter(
+            s.psvalue() for s in self.lift.senses if s.psvalue())
         return counts.most_common()
 
     def getEntriesByPOS(self, pos):
         seen = set()
         out = []
         for s in self.lift.sensesbyps.get(pos, []):
-            e = s.getentry() if hasattr(s, 'getentry') else None
-            if e is None:
-                continue
-            if e.guid in seen:
+            e = s.getentry()
+            if e is None or e.guid in seen:
                 continue
             seen.add(e.guid)
             out.append(e)
-        if not out:
-            for e in self.lift.entries:
-                if any(s.psvalue() == pos for s in e.senses):
-                    out.append(e)
         return out
 
     # ---- semantic domains ------------------------------------------------
     def getAllSemanticDomains(self):
-        from collections import Counter
-        counts = Counter()
+        counts = collections.Counter()
         for e in self.lift.entries:
             for s in e.senses:
-                node = getattr(s, 'node', None) or getattr(s, '_node', None)
-                if node is None:
-                    continue
-                for v in _trait_values(node, _SEMDOM_TRAIT_NAMES):
+                for v in _trait_values(s.node, _SEMDOM_TRAIT_NAMES):
                     counts[v] += 1
         return counts.most_common()
 
@@ -107,10 +276,7 @@ class LiftAPI:
         out = []
         for e in self.lift.entries:
             for s in e.senses:
-                node = getattr(s, 'node', None) or getattr(s, '_node', None)
-                if node is None:
-                    continue
-                if domain in _trait_values(node, _SEMDOM_TRAIT_NAMES):
+                if domain in _trait_values(s.node, _SEMDOM_TRAIT_NAMES):
                     out.append(e)
                     break
         return out
@@ -142,7 +308,7 @@ class LiftAPI:
                 continue
             for s in e.senses:
                 for l in langs:
-                    g = s.glossbylang(l) if hasattr(s, 'glossbylang') else None
+                    g = s.glossbylang(l)
                     if g and q in g.lower():
                         hits.append(e)
                         seen.add(e.guid)
@@ -154,25 +320,20 @@ class LiftAPI:
     def getGlosses(self, lang):
         out = []
         for s in self.lift.senses:
-            if hasattr(s, 'glossbylang'):
-                g = s.glossbylang(lang)
-                if g:
-                    out.append(g)
+            g = s.glossbylang(lang)
+            if g:
+                out.append(g)
         return out
 
     # ---- relations -------------------------------------------------------
     def _iter_relations(self):
         for e in self.lift.entries:
-            node = getattr(e, 'node', None) or getattr(e, '_node', None)
-            if node is None:
-                continue
-            for r in node.iter('relation'):
+            for r in e.node.iter('relation'):
                 yield e, r
 
     def getRelationTypes(self):
-        from collections import Counter
-        counts = Counter(r.get('type') for _, r in self._iter_relations()
-                         if r.get('type'))
+        counts = collections.Counter(
+            r.get('type') for _, r in self._iter_relations() if r.get('type'))
         return counts.most_common()
 
     def getRelations(self, type_=None):
@@ -201,10 +362,7 @@ class LiftAPI:
 
     # ---- raw XML helper for the detail view ------------------------------
     def entryXml(self, entry):
-        node = getattr(entry, 'node', None) or getattr(entry, '_node', None)
-        if node is None:
-            return ''
         try:
-            return ET.tostring(node, encoding='unicode')
+            return ET.tostring(entry.node, encoding='unicode')
         except Exception:
-            return repr(node)
+            return repr(entry.node)

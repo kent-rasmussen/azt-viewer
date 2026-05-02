@@ -1,6 +1,6 @@
 # azt-viewer
 
-Version: **0.2.5**
+Version: **0.3.0**
 
 A simple LIFT-file viewer that doubles as a sister-app smoke test for
 [`azt-collab`](../azt-collab/). It opens any LIFT lexicon and lets you
@@ -16,9 +16,10 @@ Two things in one small Kivy app:
    fields plus raw XML) on the right.
 2. **A peer-client demo for `azt-collab`.** The repo is laid out as a
    sister app per `README_NewClient.txt`: it symlinks `azt_collab_client`,
-   `examples`, and `android/` from `../azt-collab/` and links `lift.py`
-   from `../azt/io_put/lift.py`. There is no bundled daemon — the viewer
-   is a pure client.
+   `examples`, and `android/` from `../azt-collab/`. There is no bundled
+   daemon — the viewer is a pure client. As of 0.3.0 the LIFT reader
+   (`lift_api.py`) is self-contained and no longer depends on the
+   desktop app's `lift.py`.
 
 ## Layout
 
@@ -30,8 +31,7 @@ azt-viewer/
 ├── agenda.xml                ← UI/API spec we built to
 ├── buildozer.spec            ← Android build config (peer pattern)
 ├── main.py                   ← Kivy app
-├── lift_api.py               ← thin facade over LiftXML
-├── lift.py               -> /home/kentr/bin/raspy/azt/io_put/lift.py
+├── lift_api.py               ← self-contained LIFT reader + LiftAPI facade
 ├── azt_collab_client     -> ../azt-collab/azt_collab_client
 ├── examples              -> ../azt-collab/examples
 ├── android               -> ../azt-collab/android
@@ -48,7 +48,9 @@ Run with no argument for a file picker.
 
 ## API exposed by `lift_api.LiftAPI`
 
-This is the surface listed in `agenda.xml`. It wraps `lift.LiftXML`.
+This is the surface listed in `agenda.xml`. It wraps a local `LiftXML`
+defined in the same file — pure stdlib, no dependency on the desktop
+`azt/` tree.
 
 | Method | What it returns |
 |--------|-----------------|
