@@ -1,0 +1,89 @@
+# azt-viewer
+
+Version: **0.2.5**
+
+A simple LIFT-file viewer that doubles as a sister-app smoke test for
+[`azt-collab`](../azt-collab/). It opens any LIFT lexicon and lets you
+browse entries, filter by part of speech / semantic domain / language,
+and full-text search by headword or gloss.
+
+## What it is
+
+Two things in one small Kivy app:
+
+1. **A LIFT reader.** Drop in any `.lift` file and get a three-pane view:
+   filters on the left, entry list in the middle, full entry detail (all
+   fields plus raw XML) on the right.
+2. **A peer-client demo for `azt-collab`.** The repo is laid out as a
+   sister app per `README_NewClient.txt`: it symlinks `azt_collab_client`,
+   `examples`, and `android/` from `../azt-collab/` and links `lift.py`
+   from `../azt/io_put/lift.py`. There is no bundled daemon — the viewer
+   is a pure client.
+
+## Layout
+
+```
+azt-viewer/
+├── README.md                 ← this file
+├── README_NewClient.txt      ← canonical sister-app setup notes
+├── CHANGELOG.md
+├── agenda.xml                ← UI/API spec we built to
+├── buildozer.spec            ← Android build config (peer pattern)
+├── main.py                   ← Kivy app
+├── lift_api.py               ← thin facade over LiftXML
+├── lift.py               -> /home/kentr/bin/raspy/azt/io_put/lift.py
+├── azt_collab_client     -> ../azt-collab/azt_collab_client
+├── examples              -> ../azt-collab/examples
+├── android               -> ../azt-collab/android
+└── manifest_extras.xml   -> ../azt-collab/android/manifest_extras_peer.xml
+```
+
+## Run it
+
+```sh
+python main.py /path/to/some.lift
+```
+
+Run with no argument for a file picker.
+
+## API exposed by `lift_api.LiftAPI`
+
+This is the surface listed in `agenda.xml`. It wraps `lift.LiftXML`.
+
+| Method | What it returns |
+|--------|-----------------|
+| `getEntries(offset=0, limit=None)` | Paginated list of all entries |
+| `getEntryById(id)` | Single entry by ID, or `None` |
+| `getEntryByGuid(guid)` | Single entry by GUID, or `None` |
+| `getLanguages()` | Vernacular language codes |
+| `getGlossLanguages()` | Analysis/gloss language codes |
+| `getHeadwords(lang=None)` | List of `(lang, form, guid)` |
+| `getAllPOS()` | `[(pos, count), …]` |
+| `getEntriesByPOS(pos)` | Entries filtered by POS |
+| `getAllSemanticDomains()` | `[(domain, count), …]` |
+| `getEntriesBySemanticDomain(domain)` | Entries in a semantic domain |
+| `searchByHeadword(query, lang=None)` | Substring match on lex-unit / citation |
+| `searchByGloss(query, lang=None)` | Substring match on glosses |
+| `getGlosses(lang)` | All glosses for a language |
+| `getRelationTypes()` | `[(type, count), …]` |
+| `getRelations(type=None)` | List of `{from, type, ref}` |
+| `getStats()` | Aggregate counts dict |
+
+## Sister-app wiring
+
+The collab side follows `README_NewClient.txt` verbatim — peers link
+`azt_collab_client` only, never `azt_collabd`. `examples/sister_app.py`
+is the canonical reachability + register + sync demo.
+
+As of 0.2.0 the viewer is wired as an actual peer client:
+
+- On startup it calls `azt_collab_client.configure(app_id='azt-viewer')`
+  and `check_server_compat()` and surfaces the result in a status bar
+  under the toolbar.
+- On opening a LIFT file it asks the daemon for a registered project
+  whose `lift_path` or `working_dir` matches; if none exists it
+  registers one keyed by the first analang (or the parent dir name)
+  via `register_project`.
+- The toolbar exposes a **Sync** button (`request_sync` + polled
+  `poll_job`, translated via `translate_result`) and an **Open Sync
+  settings** button (`open_server_ui`).

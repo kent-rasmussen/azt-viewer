@@ -1,0 +1,8 @@
+#!/bin/bash
+# On version bump: regenerate presplash
+
+if git diff --cached -- main.py | grep -q '^[+-]__version__'; then
+    echo "Version change detected — regenerating presplash.png..."
+    python generate_presplash.py
+    git add presplash.png
+fi

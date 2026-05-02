@@ -1,0 +1,51 @@
+<context>I need to test the sister app function of azt-collab, but also provide a simple lift reader.</context>
+<ui>
+<head>
+<spec>less than 20% of screen</spec>
+<spec>**Full-text search** by headword or gloss, filtered by language</spec>
+</head>
+<spec>**Detailed entry view** with all fields: lexical unit, citation form, pronunciations, senses, definitions, examples, notes, relations, etymologies, and raw XML
+</spec>
+<spec>Filter By **Part of Speech** — browse all POS categories with entry counts; click to filter entries</spec>
+<spec>### Filter By **Semantic Domains** — browse all domains with counts; click to filter entries</spec>
+<spec>**Vernacular language** navigation — filter entries by headword language</spec>
+<spec>**Analysis/gloss language** navigation — filter entries by gloss language</spec>
+</ui>
+<methods>
+<dscription>LIFT Methods Exposed</description>
+<source>lift.py</source>
+| Method | Description |
+|--------|-------------|
+| `getEntries()` | Paginated list of all entries |
+| `getEntryById(id)` | Fetch a single entry by ID |
+| `getEntryByGuid(guid)` | Fetch a single entry by GUID |
+| `getLanguages()` | All vernacular language codes |
+| `getGlossLanguages()` | All analysis/gloss language codes |
+| `getHeadwords(lang?)` | All headwords, optionally filtered by language |
+| `getAllPOS()` | All distinct parts of speech |
+| `getEntriesByPOS(pos)` | Entries filtered by POS |
+| `getAllSemanticDomains()` | All distinct semantic domain codes |
+| `getEntriesBySemanticDomain(domain)` | Entries in a semantic domain |
+| `searchByHeadword(query, lang?)` | Substring search on lexical units |
+| `searchByGloss(query, lang?)` | Substring search on glosses |
+| `getGlosses(lang)` | All glosses for a given language |
+| `getRelationTypes()` | All distinct relation type names |
+| `getRelations(type?)` | All relations, optionally by type |
+| `getStats()` | Aggregate statistics for the database |
+</methods>
+<data structure>
+- `<entry>` — lexical entries with ID, GUID, dates
+- `<lexical-unit>` — headword forms (multilingual)
+- `<citation>` — citation forms
+- `<pronunciation>` — phonetic forms
+- `<sense>` — one or more senses per entry
+  - `<grammatical-info>` — part of speech
+  - `<gloss>` — short translation glosses
+  - `<definition>` — full definitions
+  - `<example>` — example sentences with translations
+  - `<trait name="semantic-domain...">` — semantic domain codes
+- `<note>` — encyclopedic or other notes
+- `<etymology>` — word origin information
+- `<relation>` — cross-references between entries
+- `<variant>` — variant forms
+</data structure>
