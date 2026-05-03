@@ -1,6 +1,6 @@
 # azt-viewer
 
-Version: **0.3.0**
+Version: **0.3.1**
 
 A simple LIFT-file viewer that doubles as a sister-app smoke test for
 [`azt-collab`](../azt-collab/). It opens any LIFT lexicon and lets you

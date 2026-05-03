@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.1 — 2026-05-02
+
+### Fixed — "Sync settings" delegated to the canonical client helper
+
+- `open_sync_settings` was rolling its own `subprocess.Popen` of
+  `python -m azt_collabd ui` (introduced in 0.2.1 because the
+  upstream `open_server_ui` swallowed stderr at the time). The
+  upstream now captures stderr to `PIPE` and returns the failure
+  detail in a structured dict, so the workaround is obsolete — and
+  the local spawn was also throwing `PermissionError` in some
+  environments (writing the captured-stderr tempfile under the
+  Kivy app's cwd, etc.). Replaced the body with a call to
+  `azt_collab_client.open_server_ui()` and translated its
+  `{ok, pid | error, returncode, detail}` return into the
+  collab-status bar (success / desktop_only / spawn_exited /
+  spawn_failed). The `_check_collabd_started` Clock callback and
+  the tempfile bookkeeping are gone — the upstream's 0.25 s
+  in-process probe replaces them.
+
 ## 0.3.0 — 2026-05-02
 
 ### Changed — LIFT reader is now self-contained

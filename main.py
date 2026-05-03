@@ -5,7 +5,7 @@ Usage:
 
 Run with no argument to get a file picker.
 """
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 import os
 import sys
 import traceback
@@ -29,6 +29,7 @@ import azt_collab_client
 from azt_collab_client import (
     check_server_compat,
     list_projects,
+    open_server_ui,
     poll_job,
     register_project,
     request_sync,
@@ -460,68 +461,33 @@ class ViewerApp(App):
         return False
 
     def open_sync_settings(self):
-        """Spawn ``python -m azt_collabd ui`` with PYTHONPATH augmented so
-        the daemon module is importable via the sister-app layout
-        (peers don't symlink ``azt_collabd``). The upstream
-        ``open_server_ui`` swallows stderr, so we do the spawn here to
-        surface failures in the status bar."""
-        import subprocess
-        import tempfile
-        daemon_root = os.path.abspath(
-            os.path.join(os.path.dirname(__file__), '..', 'azt-collab'))
-        env = dict(os.environ)
-        env['PYTHONPATH'] = (
-            daemon_root + os.pathsep + env.get('PYTHONPATH', ''))
-        err_file = tempfile.NamedTemporaryFile(
-            prefix='azt-viewer-collabd-', suffix='.err',
-            delete=False, mode='wb')
+        """Delegate to ``azt_collab_client.open_server_ui()`` — the
+        canonical sister-app helper. It builds the right PYTHONPATH
+        (via ``_spawn.build_spawn_env``), captures stderr, and returns
+        a structured ``{ok, pid|error, ...}`` dict we can surface."""
         try:
-            proc = subprocess.Popen(
-                [sys.executable, '-m', 'azt_collabd', 'ui'],
-                stdin=subprocess.DEVNULL,
-                stdout=err_file,
-                stderr=subprocess.STDOUT,
-                env=env,
-                close_fds=True,
-                start_new_session=hasattr(os, 'setsid'),
-            )
-        except OSError as ex:
-            err_file.close()
+            result = open_server_ui()
+        except Exception as ex:
             self.root_ui.collab_status_text = (
-                f'collab: open settings — spawn failed: {ex}')
+                f'collab: open settings — {type(ex).__name__}: {ex}')
             return
-        err_file.close()
-        self.root_ui.collab_status_text = (
-            f'collab: launching settings UI (pid {proc.pid})…')
-        self._collabd_proc = proc
-        self._collabd_err_path = err_file.name
-        Clock.schedule_once(self._check_collabd_started, 1.0)
-
-    def _check_collabd_started(self, dt):
-        proc = getattr(self, '_collabd_proc', None)
-        if proc is None:
-            return
-        rc = proc.poll()
-        if rc is None:
+        if result.get('ok'):
             self.root_ui.collab_status_text = (
-                f'collab: settings UI running (pid {proc.pid})')
+                f'collab: settings UI running (pid {result["pid"]})')
             return
-        try:
-            with open(self._collabd_err_path, 'rb') as f:
-                tail = f.read().decode('utf-8', 'replace').strip()
-        except Exception:
-            tail = ''
-        # Echo full output to *this* process's stderr so the controlling
-        # terminal shows the daemon traceback in full.
-        if tail:
-            print(f'\n[collabd ui rc={rc}] full output '
-                  f'({self._collabd_err_path}):\n{tail}\n',
-                  file=sys.stderr, flush=True)
-        last_lines = tail.splitlines()[-3:] if tail else []
-        snippet = ' | '.join(last_lines) or '(no output)'
-        self.root_ui.collab_status_text = (
-            f'collab: settings UI exited rc={rc}. '
-            f'log: {self._collabd_err_path} — {snippet}')
+        err = result.get('error', 'unknown')
+        if err == 'desktop_only':
+            self.root_ui.collab_status_text = (
+                'collab: settings UI is desktop-only; '
+                'on Android use the server APK directly')
+            return
+        if err == 'spawn_exited':
+            detail = result.get('detail') or '(no output)'
+            self.root_ui.collab_status_text = (
+                f'collab: settings UI exited '
+                f'rc={result.get("returncode")} — {detail}')
+            return
+        self.root_ui.collab_status_text = f'collab: open settings — {err}'
 
     # ---------------- filters -----------------
     def show_filter(self, which):
