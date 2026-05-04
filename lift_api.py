@@ -23,6 +23,8 @@ import collections
 import os
 import xml.etree.ElementTree as ET
 
+from azt_collab_client import LiftHandle
+
 
 def _form_text(form_parent_node):
     """Return {lang: text} for every <form> child of a node."""
@@ -123,7 +125,14 @@ class LiftXML:
     def __init__(self, filename, analang=None):
         self.filename = str(filename)
         self.analang = analang
-        tree = ET.parse(self.filename)
+        # ``filename`` may be a filesystem path (desktop / CLI arg) or a
+        # ``content://org.atoznback.aztcollab/<lang>/<file>.lift`` URI
+        # (Android, after the picker emitted one in azt_collabd 0.14+).
+        # ``LiftHandle`` papers over the difference and returns a
+        # binary file-like that ``ElementTree.parse`` accepts.
+        self.handle = LiftHandle(self.filename)
+        with self.handle.open_read() as f:
+            tree = ET.parse(f)
         self.nodes = tree.getroot()  # <lift> root
 
         self.entries = [Entry(e) for e in self.nodes.findall('entry')]

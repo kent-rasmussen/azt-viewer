@@ -1,19 +1,23 @@
 # azt-viewer
 
-Version: **0.3.3**
+Version: **0.5.3**
 
 A simple LIFT-file viewer that doubles as a sister-app smoke test for
 [`azt-collab`](../azt-collab/). It opens any LIFT lexicon and lets you
-browse entries, filter by part of speech / semantic domain / language,
-and full-text search by headword or gloss.
+scroll through forms and glosses, jump by first letter, and full-text
+search across forms and glosses.
 
 ## What it is
 
 Two things in one small Kivy app:
 
-1. **A LIFT reader.** Drop in any `.lift` file and get a three-pane view:
-   filters on the left, entry list in the middle, full entry detail (all
-   fields plus raw XML) on the right.
+1. **A LIFT reader.** Drop in any `.lift` file and get a single
+   full-width list: each row is `form · POS · glosses` (one per sense,
+   joined). A thin A‑Z rail on the left jumps the scroll to the first
+   entry starting with a given letter. The header is one search field +
+   a `Search` button (matches both headword and gloss across every
+   language), a `Select project` button, and a `↻` refresh button that
+   pulls from remote and re-renders.
 2. **A peer-client demo for `azt-collab`.** The repo is laid out as a
    sister app per `README_NewClient.txt`: it symlinks `azt_collab_client`,
    `examples`, and `android/` from `../azt-collab/`. There is no bundled
@@ -79,15 +83,17 @@ The collab side follows `README_NewClient.txt` verbatim — peers link
 `azt_collab_client` only, never `azt_collabd`. `examples/sister_app.py`
 is the canonical reachability + register + sync demo.
 
-As of 0.2.0 the viewer is wired as an actual peer client:
+The viewer is wired as a peer client:
 
 - On startup it calls `azt_collab_client.configure(app_id='azt-viewer')`
-  and `check_server_compat()` and surfaces the result in a status bar
-  under the toolbar.
+  and `check_server_compat()` and surfaces the result in a status line
+  under the search bar.
 - On opening a LIFT file it asks the daemon for a registered project
   whose `lift_path` or `working_dir` matches; if none exists it
   registers one keyed by the first analang (or the parent dir name)
   via `register_project`.
-- The toolbar exposes a **Sync** button (`request_sync` + polled
-  `poll_job`, translated via `translate_result`) and an **Open Sync
-  settings** button (`open_server_ui`).
+- The header's `↻` refresh button calls `request_sync`, polls
+  `poll_job` to completion, and reloads the LIFT from disk so the
+  read-only client picks up remote changes. Sync settings are reached
+  through the daemon UI / server APK directly — there is no longer a
+  separate button for them in the viewer.

@@ -1,5 +1,266 @@
 # Changelog
 
+## 0.5.3 — 2026-05-04
+
+### Changed — peer→daemon notes go in `azt_collab_client/NOTES_TO_DAEMON.md`
+
+- New convention: peer-filed TODOs for the daemon land inside the
+  shared client package (`azt_collab_client/NOTES_TO_DAEMON.md`)
+  instead of being scattered across each peer's CHANGELOG or the
+  daemon CHANGELOG. Reasons: the symlink already propagates the
+  file into every sister app's tree, the daemon team has one
+  canonical place to look, and the note travels with the package
+  if the canonical home moves later. The file's own header
+  documents the rule (delete the entry when you ship the fix; the
+  daemon CHANGELOG is the historical record).
+- The 0.5.1 / 0.5.2 langcode-from-URI TODO has been resolved
+  daemon-side in `azt_collabd` 0.14.2 + `azt_collab_client` 0.18.1
+  (the picker now stamps the canonical langcode as its own Bundle
+  extra on the result Intent), so the `NOTES_TO_DAEMON.md` queue
+  is currently empty per the "delete when acted on" rule.
+- The viewer's `_langcode_from_uri()` stays as belt-and-braces for
+  old-daemon compatibility — the daemon CHANGELOG itself calls out
+  that new clients hitting old daemons rely on it. Docstring
+  rewritten to note that and to point at `NOTES_TO_DAEMON.md` as
+  the place to file new peer→daemon issues.
+
+## 0.5.2 — 2026-05-04
+
+### Changed — flag URI-parsed langcode as defence-in-depth, not the fix
+
+- 0.5.1 added `_langcode_from_uri()` as a fallback when the picker's
+  result Intent carries an empty `langcode` extra. The fallback
+  works for the project that triggered it
+  (`en-UY-x-kent.lift` whose dir happens to be the langcode), **but
+  isn't reliable in general** — punycoded clone URLs, project
+  renames, and any future daemon split between filesystem dir and
+  stored langcode all break URI-segment parsing. The canonical fix
+  is daemon-side: the picker has to emit the canonical langcode as
+  its own Intent extra, the same way `path` got migrated to a typed
+  `Bundle().putString` in `azt_collabd` 0.13.21. Default value:
+  derive from the LIFT filename stem; but the daemon must be ready
+  to store a different langcode in `projects.json` per project and
+  emit *that*.
+- Filed as a TODO in `azt-collab/CHANGELOG.md` [Unreleased] so the
+  daemon team picks it up next; updated `_langcode_from_uri`'s
+  docstring to call out the limitation and point at the TODO. The
+  fallback stays as belt-and-braces — once the picker's extra
+  arrives populated it'll take precedence (`_handle_pick` already
+  prefers `result.get('langcode')` over the URI parse).
+
+## 0.5.1 — 2026-05-04
+
+### Fixed — clone flow: empty langcode in result Intent broke collab attach
+
+- Logcat from a clone of
+  `https://github.com/kent-rasmussen/en-UY-x-kent.git`:
+  ```
+  [pick_project] _on_result: path='content://org.atoznback.aztcollab/en-UY-x-kent/en-UY-x-kent.lift' langcode=''
+  ```
+  The picker emitted the URI fine but the `langcode` extra came
+  through empty. Daemon-side bug (`azt_collabd` 0.13.21 fixed the
+  `path` overload-resolution in jnius via `Bundle().putString`, but
+  the langcode extra appears not to have been migrated to the same
+  pattern), but it strands the viewer: 0.5.0's `_collab_attach`
+  matches by `langcode_hint`, and with no hint and a URI input it
+  hits the "no matching project — try Select project again" bail
+  branch even though the daemon auto-registered the cloned project.
+  Refresh stays disabled and the user can't sync without picking
+  the project a second time.
+- `main.py` now derives the langcode from the URI itself when the
+  picker's `langcode` extra is empty. New
+  `_langcode_from_uri(uri)` parses
+  `content://org.atoznback.aztcollab/<langcode>/<file>.lift` →
+  `<langcode>`. `_handle_pick` falls back to it before passing the
+  langcode through to `load_file(analang=…)` →
+  `_collab_attach(langcode_hint=…)`. Once the daemon-side bug is
+  fixed and the extra round-trips correctly, the picker's value
+  takes precedence; the URI parse is just defense in depth.
+- The "server unreachable" line on a fresh viewer launch after
+  clone is unrelated and out of scope here — that's the server-APK
+  process having been killed; tap **Select project** to wake it.
+  If it persists, that's a daemon-side investigation.
+
+## 0.5.0 — 2026-05-04
+
+### Changed — track azt_collab_client 0.17.x
+
+- **`lift_api.py` opens via `LiftHandle`.** The picker
+  (`azt_collabd` 0.14+) now emits a
+  `content://org.atoznback.aztcollab/<lang>/<file>.lift` URI on
+  Android instead of an absolute path inside the server APK's
+  private filesDir (which the viewer's UID can't `open()`). The
+  read path is now `LiftHandle(path_or_uri).open_read()` →
+  `ElementTree.parse(f)`. Desktop / CLI-arg flow keeps working —
+  `LiftHandle` falls through to plain `open(path, 'rb')` when the
+  string isn't a URI.
+- **Project matching keys on langcode, not path.** On Android the
+  daemon's `Project.lift_path` is the fs path inside its filesDir,
+  but the picker hands the peer a URI — they have no string
+  relation. `_collab_attach` now takes a `langcode_hint` (the
+  picker's emitted langcode, forwarded from `_handle_pick` via
+  `load_file(analang=…)`) and tries that first; falls back to the
+  old path-based match for the desktop CLI-arg flow. If no match
+  and the input is a URI, surfaces a status line instead of
+  `register_project`-ing with bogus paths.
+- **Refresh icon resolved via `icon_path('sync_light')`.** Replaces
+  the hand-rolled `os.path.dirname(azt_collab_client.__file__) +
+  '/ui/assets/icons/sync_light.png'`. The new helper
+  (`azt_collab_client.ui.icon_path`, added in client 0.17.1)
+  searches the canonical `assets/icons/` location first and falls
+  back to `assets/` for legacy flat assets — keeps working if
+  shared icons get reorganized later.
+- **MIN_CLIENT_VERSION compat.** The daemon (server 0.14.0)
+  requires client ≥ 0.17.0. The viewer's `_init_collab`
+  `client_too_old` branch added in 0.3.4 surfaces this with a
+  "please update azt-viewer" message; bumping the bundled client
+  via the symlink resolves it.
+
+### Notes
+
+- No buildozer.spec change needed: `source.include_exts` already
+  lists `png`, so the new `sync_light.png` (and the rest of the
+  client-bundled icons) lands in the APK automatically through the
+  `azt_collab_client` symlink.
+- `LiftHandle` requires nothing extra on desktop. On Android the
+  URI branch uses jnius to call `ContentResolver.openFileDescriptor`
+  on the host Activity; the existing
+  `org.atoznback.AZT_COLLAB_ACCESS` permission + the picker's
+  `FLAG_GRANT_READ_URI_PERMISSION` cover the access grant.
+
+## 0.4.3 — 2026-05-04
+
+### Changed — refresh button uses the canonical sync icon
+
+- `azt_collab_client` now ships sync icons at
+  `azt_collab_client/ui/assets/icons/sync_dark.png` and `sync_light.png`,
+  so the 0.4.2 stopgap text label `Refresh` is replaced with the real
+  icon. The header background is dark (rgba 0.10, 0.12, 0.16), so we
+  use `sync_light.png`.
+- New `IconButton(ButtonBehavior, Image)` class in `main.py` —
+  Kivy's standard "image that behaves like a button" mix-in. The
+  refresh button binds `source: app.icon_sync_path` and keeps the
+  `disabled: not root.collab_ready` gate, with
+  `opacity: 0.35 if self.disabled else 1.0` for the disabled-look
+  (an `Image` doesn't dim itself when `disabled`).
+- `ViewerApp.icon_sync_path` (StringProperty) is set at import time
+  to `os.path.dirname(azt_collab_client.__file__) +
+  '/ui/assets/icons/sync_light.png'`. This resolves correctly on
+  desktop (symlinked package) and on Android (p4a bundles
+  `azt_collab_client` into the APK and `__file__` points inside the
+  bundle). `buildozer.spec` already lists `png` in
+  `source.include_exts`, so the icon files are packaged.
+
+## 0.4.2 — 2026-05-04
+
+### Fixed — refresh button rendered as missing-glyph tofu
+
+- The `↻` (U+21BB CLOCKWISE OPEN CIRCLE ARROW) added in 0.4.0 isn't
+  in Kivy's default Roboto font, so the top-right refresh button drew
+  as a `□` tofu box. Replaced the glyph with the word `Refresh`
+  (width dp(90), default font size). A real icon would need a
+  shipped icon font (Material Icons / Font Awesome); not worth the
+  weight for one button. Adjacent docs (`README.md` "↻ refresh
+  button" mention, `CHANGELOG.md` 0.4.0 entry) intentionally left
+  with the original glyph because they describe history, not the
+  current button label.
+
+## 0.4.1 — 2026-05-04
+
+### Fixed — `EntryRow.pos` shadowed Kivy's built-in `pos` property
+
+- KV `<EntryRow@BoxLayout>:` declared a string property named `pos`
+  to hold each row's part-of-speech text. Every Kivy `Widget` already
+  exposes `pos` as a 2-element `ReferenceListProperty` (`(x, y)`),
+  so KV's `pos: ''` raised
+  ``ValueError: EntryRow.pos value length is immutable`` at rule-load
+  time and the app never reached its first frame. Renamed the row
+  property to `ps` (matching the existing `Sense.psvalue()` /
+  `sensesbyps` / `pss` convention in `lift_api.py`) in all four
+  sites: the KV class declaration, the POS `Label`'s
+  `text: root.ps` binding, the local in `set_entries`, and the
+  RecycleView data dict key. The unrelated `canvas.before`
+  Rectangle `pos: self.pos` lines are untouched (those refer to the
+  widget's actual position).
+
+## 0.4.0 — 2026-05-04
+
+### Changed — major UI overhaul: simple is the key
+
+The three-pane layout (filter rail | entry list | detail) is gone.
+The viewer is now a single full-width data list, optimized for
+scanning forms and glosses across many entries.
+
+- **Header collapsed to two rows + status:**
+  - Row 1: `Select project` / filename + counts / a small `↻` refresh
+    button (replaces the old `Sync` and `Sync settings` pair). Refresh
+    issues `request_sync` and, on completion, reloads the LIFT from
+    disk so the read-only client picks up remote changes.
+  - Row 2: a single search field + `Search` button. Drops the field
+    spinner (`headword`/`gloss`) and the language spinner — search
+    now matches both headword *and* gloss across all languages and
+    dedupes by GUID.
+  - Tiny collab-status line under the rows.
+- **Body is one wide RecycleView** with rows of `form · POS · glosses`
+  (no GUIDs, no sense-id numbers, no column headers). Each row is
+  ~36 dp; multiple senses' glosses are joined with `  ·  ` per the
+  user spec ("just forms and glosses, output POS field is OK").
+- **A‑Z jump rail** (28 dp wide) on the left of the body: one button
+  per first-letter present in the current result set. Tapping a letter
+  computes the row offset (rows are fixed-height) and sets
+  `RecycleView.scroll_y` to land on the first matching entry.
+- **Removed:** left filter rail (POS / SemDom / Vern / Gloss tabs and
+  their per-tab buttons), right detail pane (lexical-unit + citation +
+  per-sense definition/example/semdom + raw `<entry>` XML), the
+  `Sync` button, the `Sync settings` button, the `Clear` button, and
+  the headword/gloss + language spinners. The corresponding methods
+  (`show_filter`, `_filter_btn`, `show_entry`, `clear_search`,
+  `do_sync`, `_poll_sync_job`, `open_sync_settings`) and the
+  `current_filter`, `list_header_text`, `detail_text` properties are
+  gone with them.
+- Switched the entry list from a hand-rolled `BoxLayout` of `Button`
+  widgets capped at 500 visible to a `RecycleView` so a typical
+  multi-thousand-entry lexicon scrolls smoothly without truncation.
+- `RootUI` shrank to `stats_text`, `collab_status_text`,
+  `collab_ready`. `EntryRow` is a new KV class
+  (`form`/`pos`/`glosses` props) consumed by the RecycleView.
+- `LetterButton` is a new KV class for the A‑Z rail (28 dp wide,
+  20 dp tall, dim background, small font).
+- Imports trimmed: `open_server_ui` is no longer used (no Sync
+  settings button); `Button` import in `main.py` is gone (rows are
+  now data, not widgets); `kivy.factory.Factory` and
+  `kivy.metrics.dp` added (LetterButton instantiation + scroll math).
+
+### Notes
+
+- Filters are gone entirely, not hidden — bring them back as a
+  single dropdown above the list if you miss them.
+- The detail panel is gone entirely — there's no tap-to-expand and
+  no popup. The row text *is* the detail.
+- This is a breaking UI change; the underlying `LiftAPI` /
+  `azt_collab_client` surface is unchanged.
+
+## 0.3.4 — 2026-05-04
+
+### Changed — track azt_collab_client 0.15.0
+
+- `_init_collab` handles the third `check_server_compat()` branch
+  introduced in `azt_collab_client` 0.14.0:
+  `{'ok': False, 'error': 'client_too_old', 'client_version',
+  'server_version', 'min_required'}` — the daemon advertises a
+  ``min_client_version`` higher than the version this APK ships, and
+  the user needs to update the viewer (not the server APK). The
+  generic "server unreachable" else used to swallow this case; now
+  ``server_unreachable`` is its own branch, ``client_too_old``
+  surfaces "please update azt-viewer", and any future error key is
+  echoed verbatim instead of being silently mislabelled.
+- No i18n wiring needed: per `azt_collab_client/CLAUDE.md` the viewer
+  is a "peer with no own catalog", so the client's import-time
+  auto-apply of `$AZT_HOME/config.json → ui.language` (added in
+  client 0.15.0) Just Works. Picker / popup strings translate
+  automatically when the user picks a language from the daemon's
+  Settings UI.
+
 ## 0.3.3 — 2026-05-04
 
 ### Changed — install-prompt + project-picker now go through the client

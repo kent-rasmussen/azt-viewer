@@ -3,21 +3,24 @@
 Usage:
     python main.py /path/to/some.lift
 
-Run with no argument to get a file picker.
+Run with no argument to get a project picker.
 """
-__version__ = "0.3.4"
+__version__ = "0.5.3"
 import os
 import sys
 import traceback
 
 from kivy.app import App
 from kivy.clock import Clock
+from kivy.factory import Factory
 from kivy.lang import Builder
+from kivy.metrics import dp
 from kivy.properties import (
     BooleanProperty, ListProperty, ObjectProperty, StringProperty,
 )
+from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.boxlayout import BoxLayout
-from kivy.uix.button import Button
+from kivy.uix.image import Image
 from kivy.uix.label import Label
 from kivy.uix.popup import Popup
 
@@ -27,43 +30,117 @@ from lift_api import LiftAPI
 import azt_collab_client
 from azt_collab_client import (
     check_server_compat,
+    is_content_uri,
     list_projects,
-    open_server_ui,
     pick_project,
     poll_job,
     register_project,
     request_sync,
     translate_result,
 )
+from azt_collab_client.ui import icon_path
 from azt_collab_client.ui.popups import install_server_apk_popup
 from azt_collab_client.rpc import ServerUnavailable
 
 APP_ID = 'azt-viewer'
 
-KV = '''
-<EntryRow@Button>:
-    size_hint_y: None
-    height: '36dp'
-    halign: 'left'
-    valign: 'middle'
-    text_size: self.width - dp(12), None
-    background_normal: ''
-    background_color: (0.18, 0.18, 0.22, 1) if self.state == 'normal' else (0.30, 0.45, 0.65, 1)
+ROW_HEIGHT_DP = 36
+ROW_SPACING_DP = 1
 
-<FilterButton@ToggleButton>:
+ICON_SYNC = icon_path('sync_light')
+
+
+def _langcode_from_uri(uri):
+    """Defence-in-depth fallback: pull a langcode-shaped segment out
+    of a picker-emitted content URI.
+
+    Shape: ``content://org.atoznback.aztcollab/<dir>/<file>.lift``,
+    where ``<dir>`` *happens* to equal the langcode for clones whose
+    upstream URL is itself the langcode. Not reliable in general
+    (punycoded clone URLs, project renames, future dir/langcode
+    splits break it).
+
+    Modern daemons (`azt_collabd` ≥ 0.14.2) stamp the canonical
+    langcode on the picker's result Intent as its own Bundle extra,
+    so ``_handle_pick`` prefers ``result.get('langcode')`` and this
+    URI parse only kicks in against an older daemon — kept as
+    belt-and-braces. New peer→daemon issues go in
+    ``azt_collab_client/NOTES_TO_DAEMON.md``, not in here.
+    """
+    if not is_content_uri(uri):
+        return ''
+    rest = uri[len('content://'):]
+    parts = rest.split('/')
+    # parts = ['org.atoznback.aztcollab', '<langcode>', '<file>.lift']
+    if len(parts) >= 2 and parts[1]:
+        return parts[1]
+    return ''
+
+
+class IconButton(ButtonBehavior, Image):
+    """Image that behaves like a Button — used for the refresh icon."""
+    pass
+
+KV = '''
+<EntryRow@BoxLayout>:
+    form: ''
+    ps: ''
+    glosses: ''
+    orientation: 'horizontal'
     size_hint_y: None
-    height: '32dp'
-    halign: 'left'
-    valign: 'middle'
-    text_size: self.width - dp(12), None
+    height: dp(36)
+    padding: dp(8), dp(2)
+    spacing: dp(10)
+    canvas.before:
+        Color:
+            rgba: 0.18, 0.18, 0.22, 1
+        Rectangle:
+            pos: self.pos
+            size: self.size
+    Label:
+        text: root.form
+        bold: True
+        size_hint_x: 0.32
+        halign: 'left'
+        valign: 'middle'
+        text_size: self.width - dp(4), None
+        shorten: True
+        shorten_from: 'right'
+    Label:
+        text: root.ps
+        color: 0.65, 0.7, 0.8, 1
+        italic: True
+        size_hint_x: None
+        width: dp(70)
+        halign: 'left'
+        valign: 'middle'
+        text_size: self.width - dp(4), None
+        shorten: True
+        shorten_from: 'right'
+    Label:
+        text: root.glosses
+        size_hint_x: 1
+        halign: 'left'
+        valign: 'middle'
+        text_size: self.width - dp(4), None
+        shorten: True
+        shorten_from: 'right'
+
+<LetterButton@Button>:
+    size_hint_y: None
+    height: dp(20)
+    background_normal: ''
+    background_color: 0.13, 0.13, 0.17, 1
+    color: 0.7, 0.75, 0.85, 1
+    font_size: '11sp'
 
 <RootUI>:
     orientation: 'vertical'
 
-    # ---- header (search bar + stats) — capped at ~18% of screen ----
+    # ---- header ----
     BoxLayout:
-        id: header
-        size_hint_y: 0.18
+        size_hint_y: None
+        height: self.minimum_height
         orientation: 'vertical'
         padding: dp(6)
         spacing: dp(4)
@@ -75,12 +152,12 @@ KV = '''
                 size: self.size
         BoxLayout:
             size_hint_y: None
-            height: '32dp'
+            height: dp(32)
             spacing: dp(6)
             Button:
                 text: 'Select project'
                 size_hint_x: None
-                width: '130dp'
+                width: dp(130)
                 on_release: app.select_project()
             Label:
                 id: stats_label
@@ -88,163 +165,87 @@ KV = '''
                 halign: 'left'
                 valign: 'middle'
                 text_size: self.width, None
-            Button:
-                text: 'Sync'
+            IconButton:
+                id: refresh_btn
+                source: app.icon_sync_path
                 size_hint_x: None
-                width: '70dp'
+                width: dp(36)
+                allow_stretch: True
+                keep_ratio: True
                 disabled: not root.collab_ready
-                on_release: app.do_sync()
-            Button:
-                text: 'Sync settings'
-                size_hint_x: None
-                width: '120dp'
-                on_release: app.open_sync_settings()
-        Label:
-            id: collab_label
-            size_hint_y: None
-            height: '20dp'
-            text: root.collab_status_text
-            halign: 'left'
-            valign: 'middle'
-            text_size: self.width, None
-            color: 0.8, 0.85, 0.95, 1
+                opacity: 0.35 if self.disabled else 1.0
+                on_release: app.do_refresh()
         BoxLayout:
             size_hint_y: None
-            height: '32dp'
+            height: dp(32)
             spacing: dp(6)
-            Spinner:
-                id: search_field
-                text: 'headword'
-                values: ('headword', 'gloss')
-                size_hint_x: None
-                width: '110dp'
-            Spinner:
-                id: search_lang
-                text: '(any lang)'
-                values: ['(any lang)']
-                size_hint_x: None
-                width: '120dp'
             TextInput:
                 id: search_box
                 multiline: False
-                hint_text: 'Type and press Enter…'
+                hint_text: 'search forms or glosses'
                 on_text_validate: app.run_search()
             Button:
                 text: 'Search'
                 size_hint_x: None
-                width: '90dp'
+                width: dp(90)
                 on_release: app.run_search()
-            Button:
-                text: 'Clear'
-                size_hint_x: None
-                width: '70dp'
-                on_release: app.clear_search()
+        Label:
+            id: collab_label
+            size_hint_y: None
+            height: dp(18)
+            text: root.collab_status_text
+            halign: 'left'
+            valign: 'middle'
+            text_size: self.width, None
+            color: 0.7, 0.75, 0.85, 1
+            font_size: '11sp'
 
-    # ---- body: 3 columns (filters | entry list | detail) ----
+    # ---- body: A-Z jump rail + entry list ----
     BoxLayout:
         orientation: 'horizontal'
-
-        # left rail: filters
         BoxLayout:
-            id: rail
+            id: az_rail
             orientation: 'vertical'
-            size_hint_x: 0.25
-            padding: dp(4)
-            spacing: dp(4)
+            size_hint_x: None
+            width: dp(28)
+            padding: dp(2), dp(4)
+            spacing: dp(1)
             canvas.before:
                 Color:
                     rgba: 0.13, 0.13, 0.17, 1
                 Rectangle:
                     pos: self.pos
                     size: self.size
-            BoxLayout:
+        RecycleView:
+            id: entry_rv
+            viewclass: 'EntryRow'
+            RecycleBoxLayout:
+                default_size: None, dp(36)
+                default_size_hint: 1, None
                 size_hint_y: None
-                height: '28dp'
-                ToggleButton:
-                    id: tab_pos
-                    text: 'POS'
-                    group: 'filter_tab'
-                    state: 'down'
-                    on_release: app.show_filter('pos')
-                ToggleButton:
-                    id: tab_sem
-                    text: 'SemDom'
-                    group: 'filter_tab'
-                    on_release: app.show_filter('sem')
-                ToggleButton:
-                    id: tab_van
-                    text: 'Vern'
-                    group: 'filter_tab'
-                    on_release: app.show_filter('van')
-                ToggleButton:
-                    id: tab_glo
-                    text: 'Gloss'
-                    group: 'filter_tab'
-                    on_release: app.show_filter('glo')
-            ScrollView:
-                BoxLayout:
-                    id: filter_box
-                    orientation: 'vertical'
-                    size_hint_y: None
-                    height: self.minimum_height
-                    spacing: dp(2)
-
-        # middle: entry list
-        BoxLayout:
-            orientation: 'vertical'
-            size_hint_x: 0.30
-            Label:
-                id: list_header
-                size_hint_y: None
-                height: '24dp'
-                text: root.list_header_text
-                halign: 'left'
-                valign: 'middle'
-                text_size: self.width - dp(8), None
-            ScrollView:
-                BoxLayout:
-                    id: entry_list
-                    orientation: 'vertical'
-                    size_hint_y: None
-                    height: self.minimum_height
-                    spacing: dp(1)
-
-        # right: detail view
-        BoxLayout:
-            orientation: 'vertical'
-            size_hint_x: 0.45
-            padding: dp(4)
-            ScrollView:
-                Label:
-                    id: detail_label
-                    text: root.detail_text
-                    markup: True
-                    size_hint_y: None
-                    height: self.texture_size[1]
-                    text_size: self.width - dp(8), None
-                    halign: 'left'
-                    valign: 'top'
+                height: self.minimum_height
+                orientation: 'vertical'
+                spacing: dp(1)
 '''
 
 
 class RootUI(BoxLayout):
     stats_text = StringProperty('No file loaded.')
-    list_header_text = StringProperty('Open a LIFT file to begin.')
-    detail_text = StringProperty('')
     collab_status_text = StringProperty('collab: not connected')
     collab_ready = BooleanProperty(False)
 
 
 class ViewerApp(App):
     api = ObjectProperty(None, allownone=True)
-    current_filter = StringProperty('pos')
     current_entries = ListProperty([])
     project = ObjectProperty(None, allownone=True)
+    icon_sync_path = StringProperty(ICON_SYNC)
     _sync_job_id = StringProperty('')
 
     def build(self):
         Builder.load_string(KV)
         self.root_ui = RootUI()
+        self._letter_index = {}
         return self.root_ui
 
     def on_start(self):
@@ -271,19 +272,19 @@ class ViewerApp(App):
                 f'collab: server too old '
                 f'({compat.get("server_version")} < '
                 f'{compat.get("min_required")}) — please update')
+        elif compat.get('error') == 'client_too_old':
+            self.root_ui.collab_status_text = (
+                f'collab: this app is too old '
+                f'(client {compat.get("client_version")} < '
+                f'{compat.get("min_required")}) — please update azt-viewer')
+        elif compat.get('error') == 'server_unreachable':
+            self.root_ui.collab_status_text = (
+                'collab: server unreachable — use Select project to start')
         else:
             self.root_ui.collab_status_text = (
-                'collab: server unreachable — open Sync settings to start')
+                f'collab: handshake failed — {compat.get("error", "unknown")}')
 
     def _handle_server_unavailable(self, exc):
-        """Route ServerUnavailable to a platform-appropriate prompt.
-
-        On Android, ``server_apk_not_installed`` means the suite's server
-        APK isn't on the device — there's no loopback fallback (no Python
-        interpreter to spawn), so prompt the user to install it. On
-        desktop, the daemon is launched via "Open Sync settings", so just
-        surface the error in the status bar.
-        """
         reason = str(exc) or 'server_unavailable'
         try:
             from kivy.utils import platform
@@ -325,7 +326,9 @@ class ViewerApp(App):
                 self.root_ui.collab_status_text = (
                     'collab: picker returned no path')
                 return
-            langcode = result.get('langcode') or None
+            langcode = (result.get('langcode')
+                        or _langcode_from_uri(path)
+                        or None)
             self.load_file(path, analang=langcode)
             return
         err = result.get('error', 'unknown')
@@ -356,24 +359,29 @@ class ViewerApp(App):
             self._show_error(f'Failed to open {path}:\n{e}')
             return
         s = self.api.getStats()
+        # ``filename`` may be a content:// URI — ``os.path.basename``
+        # still returns the trailing ``<file>.lift`` segment for those.
         self.root_ui.stats_text = (
             f"{os.path.basename(s['filename'])}  •  "
-            f"{s['entries']} entries  •  {s['senses']} senses  •  "
-            f"vern: {','.join(s['analangs']) or '?'}  •  "
-            f"gloss: {','.join(s['glosslangs']) or '?'}"
+            f"{s['entries']} entries  •  {s['senses']} senses"
         )
-        langs = ['(any lang)'] + s['analangs'] + s['glosslangs']
-        self.root_ui.ids.search_lang.values = langs
-        self.show_filter(self.current_filter)
-        self.set_entries(self.api.getEntries(), 'All entries')
-        self._collab_attach(path, s.get('analangs') or [])
+        self.set_entries(self.api.getEntries())
+        # The picker (azt_collabd 0.14+) forwards its emitted langcode
+        # through ``analang`` so it doubles as the collab match key.
+        self._collab_attach(path, s.get('analangs') or [], langcode_hint=analang)
 
     # ---------------- collab project wiring -----------------
-    def _collab_attach(self, lift_path, analangs):
-        """Associate the loaded LIFT with a registered project on the
-        daemon. Tries to find an existing one whose ``lift_path`` or
-        ``working_dir`` matches; otherwise registers a new one keyed by
-        the first analang (or the parent dir name)."""
+    def _collab_attach(self, lift_path, analangs, langcode_hint=None):
+        """Associate the loaded LIFT with a registered project.
+
+        ``langcode_hint`` is the picker's emitted langcode (forwarded
+        from ``_handle_pick`` via ``load_file(analang=…)``). It's the
+        only stable key on Android post-0.14: the picker now hands back
+        a ``content://`` URI for ``lift_path`` whose textual form bears
+        no relation to the daemon-side ``Project.lift_path`` (which
+        lives under the server APK's private filesDir). Path-based
+        matching still works on desktop and is kept as a fallback for
+        the CLI-arg flow (``python main.py /path/to/foo.lift``)."""
         self.project = None
         self.root_ui.collab_ready = False
         try:
@@ -381,18 +389,39 @@ class ViewerApp(App):
         except Exception as e:
             self.root_ui.collab_status_text = f'collab: list_projects failed — {e}'
             return
-        abs_lift = os.path.abspath(lift_path)
-        working_dir = os.path.dirname(abs_lift)
-        match = next(
-            (p for p in existing
-             if os.path.abspath(p.lift_path or '') == abs_lift
-             or os.path.abspath(p.working_dir or '') == working_dir),
-            None,
-        )
+
+        match = None
+        if langcode_hint:
+            match = next(
+                (p for p in existing if p.langcode == langcode_hint), None)
+        if match is None and not is_content_uri(lift_path):
+            abs_lift = os.path.abspath(lift_path)
+            working_dir = os.path.dirname(abs_lift)
+            match = next(
+                (p for p in existing
+                 if os.path.abspath(p.lift_path or '') == abs_lift
+                 or os.path.abspath(p.working_dir or '') == working_dir),
+                None,
+            )
         if match is not None:
             self.project = match
             self._set_collab_ready()
             return
+
+        if is_content_uri(lift_path):
+            # Picker handed back a URI but the daemon's project list
+            # doesn't include it (shouldn't happen — the picker only
+            # emits URIs for projects it just created or registered).
+            # Surface it in status; don't try to register, since
+            # ``register_project`` needs a daemon-resolvable
+            # ``working_dir``/``lift_path`` and we have neither.
+            self.root_ui.collab_status_text = (
+                'collab: opened LIFT via URI but no matching project — '
+                'try Select project again')
+            return
+
+        abs_lift = os.path.abspath(lift_path)
+        working_dir = os.path.dirname(abs_lift)
         langcode = (analangs[0] if analangs
                     else os.path.basename(working_dir) or 'demo')
         try:
@@ -416,240 +445,145 @@ class ViewerApp(App):
             f'(remote: {p.remote_url or "none"})'
         )
 
-    # ---------------- sync -----------------
-    def do_sync(self):
+    # ---------------- refresh (sync + reload) -----------------
+    def do_refresh(self):
+        """Pull from remote, then reload the LIFT from disk.
+
+        Replaces the old separate Sync button: this client is read-only,
+        so the only meaningful sync is "fetch updates and re-render".
+        """
         if self.project is None:
+            if self.api:
+                self.load_file(self.api.filename, analang=self.api.lift.analang)
             return
         langcode = self.project.langcode
-        self.root_ui.collab_status_text = f'collab: requesting sync for {langcode}…'
+        self.root_ui.collab_status_text = f'collab: refreshing {langcode}…'
         try:
             job_id = request_sync(langcode, contributor=APP_ID)
         except Exception as e:
-            self.root_ui.collab_status_text = f'collab: sync failed — {e}'
+            self.root_ui.collab_status_text = f'collab: refresh failed — {e}'
             return
         if not job_id:
             self.root_ui.collab_status_text = (
-                'collab: sync failed — server unreachable')
+                'collab: refresh failed — server unreachable')
             return
         self._sync_job_id = job_id
-        self._sync_deadline = 30.0  # seconds
+        self._sync_deadline = 30.0
         self._sync_started = 0.0
-        Clock.schedule_interval(self._poll_sync_job, 0.5)
+        Clock.schedule_interval(self._poll_refresh_job, 0.5)
 
-    def _poll_sync_job(self, dt):
+    def _poll_refresh_job(self, dt):
         self._sync_started += dt
         info = poll_job(self._sync_job_id) if self._sync_job_id else None
         if info is None:
             if self._sync_started >= self._sync_deadline:
                 self.root_ui.collab_status_text = (
-                    'collab: sync — job lookup failed (server gone?)')
+                    'collab: refresh — job lookup failed (server gone?)')
                 return False
             return True
         if info['state'] != 'DONE':
             self.root_ui.collab_status_text = (
-                f'collab: sync {info["state"].lower()}…')
+                f'collab: refresh {info["state"].lower()}…')
             if self._sync_started >= self._sync_deadline:
                 self.root_ui.collab_status_text = (
-                    'collab: sync timed out waiting for server')
+                    'collab: refresh timed out waiting for server')
                 return False
             return True
         result = info.get('result')
         msg = translate_result(result) if result else 'no result'
-        self.root_ui.collab_status_text = f'collab: sync done — {msg}'
+        self.root_ui.collab_status_text = f'collab: refreshed — {msg}'
+        if self.api:
+            self.load_file(self.api.filename, analang=self.api.lift.analang)
         return False
-
-    def open_sync_settings(self):
-        """Open the daemon settings UI via the canonical client helper.
-
-        On desktop this spawns ``python -m azt_collabd ui``; on Android
-        it dispatches a launch intent to the installed server APK (or
-        opens the install-prompt popup if the APK is missing). The
-        platform branching all lives in
-        ``azt_collab_client.open_server_ui``.
-        """
-        try:
-            result = open_server_ui(on_status=self._set_collab_status)
-        except Exception as ex:
-            self.root_ui.collab_status_text = (
-                f'collab: open settings — {type(ex).__name__}: {ex}')
-            return
-        if result.get('ok'):
-            if result.get('launched') == 'android-apk':
-                self.root_ui.collab_status_text = (
-                    'collab: opened AZT collaboration service')
-            else:
-                self.root_ui.collab_status_text = (
-                    f'collab: settings UI running (pid {result["pid"]})')
-            return
-        if result.get('prompted'):
-            return  # the install-prompt popup is on screen; status already set
-        err = result.get('error', 'unknown')
-        if err == 'spawn_exited':
-            detail = result.get('detail') or '(no output)'
-            self.root_ui.collab_status_text = (
-                f'collab: settings UI exited '
-                f'rc={result.get("returncode")} — {detail}')
-            return
-        if err == 'launch_failed':
-            detail = result.get('detail') or ''
-            self.root_ui.collab_status_text = (
-                f'collab: launch server APK failed — {detail}')
-            return
-        self.root_ui.collab_status_text = f'collab: open settings — {err}'
-
-    # ---------------- filters -----------------
-    def show_filter(self, which):
-        self.current_filter = which
-        box = self.root_ui.ids.filter_box
-        box.clear_widgets()
-        if not self.api:
-            return
-        if which == 'pos':
-            items = self.api.getAllPOS()
-            for pos, n in items:
-                box.add_widget(self._filter_btn(
-                    f'{pos}  ({n})',
-                    lambda *_, p=pos: self.set_entries(
-                        self.api.getEntriesByPOS(p), f'POS = {p}')))
-        elif which == 'sem':
-            items = self.api.getAllSemanticDomains()
-            for dom, n in items:
-                box.add_widget(self._filter_btn(
-                    f'{dom}  ({n})',
-                    lambda *_, d=dom: self.set_entries(
-                        self.api.getEntriesBySemanticDomain(d),
-                        f'SemDom = {d}')))
-            if not items:
-                box.add_widget(Label(text='(no semantic-domain traits)',
-                                     size_hint_y=None, height='28dp'))
-        elif which == 'van':
-            for lang in self.api.getLanguages():
-                box.add_widget(self._filter_btn(
-                    lang,
-                    lambda *_, l=lang: self.set_entries(
-                        self.api.searchByHeadword('', l)
-                        or [e for e in self.api.getEntries()
-                            if e.lx.textvaluebylang(l) or e.lc.textvaluebylang(l)],
-                        f'Vern = {lang}')))
-        elif which == 'glo':
-            for lang in self.api.getGlossLanguages():
-                box.add_widget(self._filter_btn(
-                    lang,
-                    lambda *_, l=lang: self.set_entries(
-                        [e for e in self.api.getEntries()
-                         if any(s.glossbylang(l) for s in e.senses
-                                if hasattr(s, 'glossbylang'))],
-                        f'Gloss lang = {lang}')))
-
-    def _filter_btn(self, text, cb):
-        from kivy.uix.button import Button
-        b = Button(text=text, size_hint_y=None, height='30dp',
-                   halign='left', valign='middle')
-        b.text_size = (b.width, None)
-        b.bind(width=lambda inst, w: setattr(inst, 'text_size', (w, None)))
-        b.bind(on_release=cb)
-        return b
 
     # ---------------- search -----------------
     def run_search(self):
         if not self.api:
             return
         q = self.root_ui.ids.search_box.text.strip()
-        kind = self.root_ui.ids.search_field.text
-        lang = self.root_ui.ids.search_lang.text
-        lang = None if lang.startswith('(') else lang
-        if kind == 'headword':
-            hits = self.api.searchByHeadword(q, lang)
-        else:
-            hits = self.api.searchByGloss(q, lang)
-        self.set_entries(hits, f'Search: {kind} ~ "{q}"  ({len(hits)})')
+        if not q:
+            self.set_entries(self.api.getEntries())
+            return
+        head_hits = self.api.searchByHeadword(q)
+        gloss_hits = self.api.searchByGloss(q)
+        seen = set()
+        combined = []
+        for e in head_hits + gloss_hits:
+            if e.guid in seen:
+                continue
+            seen.add(e.guid)
+            combined.append(e)
+        self.set_entries(combined)
 
-    def clear_search(self):
-        self.root_ui.ids.search_box.text = ''
-        if self.api:
-            self.set_entries(self.api.getEntries(), 'All entries')
-
-    # ---------------- list + detail -----------------
-    def set_entries(self, entries, header):
+    # ---------------- list rendering -----------------
+    def set_entries(self, entries):
         self.current_entries = list(entries)
-        self.root_ui.list_header_text = f'{header}  —  {len(self.current_entries)}'
-        list_box = self.root_ui.ids.entry_list
-        list_box.clear_widgets()
-        for e in self.current_entries[:500]:
-            label = self._entry_label(e)
-            btn = Button(text=label, size_hint_y=None, height='32dp',
-                         halign='left', valign='middle',
-                         background_normal='',
-                         background_color=(0.18, 0.18, 0.22, 1))
-            btn.text_size = (btn.width, None)
-            btn.bind(width=lambda inst, w: setattr(inst, 'text_size', (w, None)))
-            btn.bind(on_release=lambda b, ent=e: self.show_entry(ent))
-            list_box.add_widget(btn)
-        if len(self.current_entries) > 500:
-            list_box.add_widget(Label(
-                text=f'… {len(self.current_entries) - 500} more not shown',
-                size_hint_y=None, height='28dp'))
-
-    def _entry_label(self, e):
-        for l in self.api.getLanguages():
-            t = e.lx.textvaluebylang(l) or e.lc.textvaluebylang(l)
-            if t:
-                return f'{t}   [{l}]'
-        return f'(no lexical-unit) {e.guid[:8]}'
-
-    def show_entry(self, e):
         api = self.api
-        lines = []
-        lines.append(f'[b]GUID:[/b] {e.guid}')
-        lines.append(f'[b]ID:[/b] {e.get("id") or ""}')
-        lines.append('')
-        lines.append('[b]Lexical unit:[/b]')
-        for l in api.getLanguages():
-            t = e.lx.textvaluebylang(l)
-            if t:
-                lines.append(f'  [{l}] {t}')
-        lines.append('')
-        lines.append('[b]Citation:[/b]')
-        for l in api.getLanguages():
-            t = e.lc.textvaluebylang(l)
-            if t:
-                lines.append(f'  [{l}] {t}')
-        lines.append('')
-        for i, s in enumerate(e.senses, 1):
-            lines.append(f'[b]Sense {i}[/b]  (id={s.id})')
-            ps = s.psvalue() if hasattr(s, 'psvalue') else None
-            if ps:
-                lines.append(f'  POS: {ps}')
-            for l in api.getGlossLanguages():
-                if hasattr(s, 'glossbylang'):
+        rv = self.root_ui.ids.entry_rv
+        if api is None:
+            rv.data = []
+            self._letter_index = {}
+            self._populate_az_rail()
+            return
+        langs = api.getLanguages()
+        glosslangs = api.getGlossLanguages()
+        rows = []
+        letter_index = {}
+        for i, e in enumerate(self.current_entries):
+            form = ''
+            for l in langs:
+                t = e.lx.textvaluebylang(l) or e.lc.textvaluebylang(l)
+                if t:
+                    form = t
+                    break
+            ps = ''
+            for s in e.senses:
+                p = s.psvalue()
+                if p:
+                    ps = p
+                    break
+            parts = []
+            for s in e.senses:
+                for l in glosslangs:
                     g = s.glossbylang(l)
                     if g:
-                        lines.append(f'  gloss[{l}]: {g}')
-            node = getattr(s, 'node', None) or getattr(s, '_node', None)
-            if node is not None:
-                for d in node.iter('definition'):
-                    for f in d.iter('form'):
-                        txt = f.findtext('text') or ''
-                        lines.append(f'  defn[{f.get("lang")}]: {txt}')
-                for ex in node.iter('example'):
-                    for f in ex.iter('form'):
-                        txt = f.findtext('text') or ''
-                        if txt:
-                            lines.append(f'  ex[{f.get("lang")}]: {txt}')
-                doms = []
-                for t in node.iter('trait'):
-                    if t.get('name') in ('semantic-domain-ddp4',
-                                         'semantic-domain'):
-                        doms.append(t.get('value'))
-                if doms:
-                    lines.append(f'  semdom: {", ".join(doms)}')
-            lines.append('')
-        lines.append('[b]Raw XML:[/b]')
-        xml = api.entryXml(e)
-        if len(xml) > 4000:
-            xml = xml[:4000] + '\n…(truncated)…'
-        lines.append('[size=12sp]' + xml.replace('[', '&bl;') + '[/size]')
-        self.root_ui.detail_text = '\n'.join(lines)
+                        parts.append(f'{l}: {g}')
+                        break
+            glosses = '  ·  '.join(parts)
+            rows.append({'form': form, 'ps': ps, 'glosses': glosses})
+            if form:
+                letter = form[:1].upper()
+                letter_index.setdefault(letter, i)
+        rv.data = rows
+        rv.scroll_y = 1.0
+        self._letter_index = letter_index
+        self._populate_az_rail()
+
+    def _populate_az_rail(self):
+        rail = self.root_ui.ids.az_rail
+        rail.clear_widgets()
+        if not self._letter_index:
+            return
+        for letter in sorted(self._letter_index.keys()):
+            b = Factory.LetterButton(text=letter)
+            b.bind(on_release=lambda inst, L=letter: self._scroll_to_letter(L))
+            rail.add_widget(b)
+
+    def _scroll_to_letter(self, letter):
+        rv = self.root_ui.ids.entry_rv
+        n = len(rv.data)
+        if n == 0:
+            return
+        target = self._letter_index.get(letter, 0)
+        row_h = dp(ROW_HEIGHT_DP) + dp(ROW_SPACING_DP)
+        total = n * row_h
+        view_h = max(1.0, rv.height)
+        scrollable = total - view_h
+        if scrollable <= 0:
+            rv.scroll_y = 1.0
+            return
+        offset = target * row_h
+        rv.scroll_y = max(0.0, min(1.0, 1.0 - offset / scrollable))
 
     def _show_error(self, msg):
         Popup(title='Error',
