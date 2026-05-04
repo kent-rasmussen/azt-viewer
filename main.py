@@ -5,7 +5,7 @@ Usage:
 
 Run with no argument to get a file picker.
 """
-__version__ = "0.3.1"
+__version__ = "0.3.4"
 import os
 import sys
 import traceback
@@ -18,7 +18,6 @@ from kivy.properties import (
 )
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
-from kivy.uix.filechooser import FileChooserListView
 from kivy.uix.label import Label
 from kivy.uix.popup import Popup
 
@@ -30,12 +29,13 @@ from azt_collab_client import (
     check_server_compat,
     list_projects,
     open_server_ui,
+    pick_project,
     poll_job,
     register_project,
     request_sync,
     translate_result,
-    SERVER_APK_INSTALL_URL
 )
+from azt_collab_client.ui.popups import install_server_apk_popup
 from azt_collab_client.rpc import ServerUnavailable
 
 APP_ID = 'azt-viewer'
@@ -78,10 +78,10 @@ KV = '''
             height: '32dp'
             spacing: dp(6)
             Button:
-                text: 'Open LIFT…'
+                text: 'Select project'
                 size_hint_x: None
-                width: '110dp'
-                on_release: app.pick_file()
+                width: '130dp'
+                on_release: app.select_project()
             Label:
                 id: stats_label
                 text: root.stats_text
@@ -293,66 +293,64 @@ class ViewerApp(App):
             self.root_ui.collab_status_text = (
                 'collab: AZT collaboration service not installed — '
                 'tap to install')
-            self._prompt_install_server_apk()
+            install_server_apk_popup(on_status=self._set_collab_status)
             return
         self.root_ui.collab_status_text = f'collab: unavailable — {reason}'
 
-    def _prompt_install_server_apk(self):
-        msg = ('The AZT collaboration service (server APK) is not '
-               'installed.\n\nInstall it to enable sync, then reopen '
-               f'this app.\n\n{SERVER_APK_INSTALL_URL}')
-        box = BoxLayout(orientation='vertical', spacing=8, padding=8)
-        box.add_widget(Label(text=msg, halign='left', valign='top'))
-        row = BoxLayout(size_hint_y=None, height='40dp', spacing=6)
-        open_btn = Button(text='Open install page')
-        close_btn = Button(text='Dismiss')
-        row.add_widget(open_btn)
-        row.add_widget(close_btn)
-        box.add_widget(row)
-        popup = Popup(title='AZT collaboration service required',
-                      content=box, size_hint=(0.85, 0.6))
-        def _open(*_):
+    def _set_collab_status(self, msg):
+        self.root_ui.collab_status_text = f'collab: {msg}'
+
+    # ---------------- project picking -----------------
+    def select_project(self):
+        """Ask the daemon (desktop) or server APK (Android) to present
+        the project picker. ``pick_project`` blocks, so it runs on a
+        worker thread and posts the result back via ``Clock``."""
+        self.root_ui.collab_status_text = 'collab: opening project picker…'
+        import threading
+
+        def _worker():
             try:
-                from jnius import autoclass, cast
-                Intent = autoclass('android.content.Intent')
-                Uri = autoclass('android.net.Uri')
-                PythonActivity = autoclass(
-                    'org.kivy.android.PythonActivity')
-                intent = Intent(Intent.ACTION_VIEW,
-                                Uri.parse(SERVER_APK_INSTALL_URL))
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                cast('android.content.Context',
-                     PythonActivity.mActivity).startActivity(intent)
+                result = pick_project()
             except Exception as ex:
+                result = {'ok': False, 'error': 'spawn_failed',
+                          'detail': f'{type(ex).__name__}: {ex}'}
+            Clock.schedule_once(lambda dt: self._handle_pick(result), 0)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _handle_pick(self, result):
+        if result.get('ok'):
+            path = result.get('path') or ''
+            if not path:
                 self.root_ui.collab_status_text = (
-                    f'collab: could not open install page — {ex}')
-            popup.dismiss()
-        open_btn.bind(on_release=_open)
-        close_btn.bind(on_release=lambda *_: popup.dismiss())
-        popup.open()
+                    'collab: picker returned no path')
+                return
+            langcode = result.get('langcode') or None
+            self.load_file(path, analang=langcode)
+            return
+        err = result.get('error', 'unknown')
+        if err == 'cancelled':
+            self.root_ui.collab_status_text = (
+                'collab: project pick cancelled')
+            return
+        if err == 'server_apk_not_installed':
+            self.root_ui.collab_status_text = (
+                'collab: AZT collaboration service not installed — '
+                'tap to install')
+            install_server_apk_popup(on_status=self._set_collab_status)
+            return
+        if err == 'timeout':
+            self.root_ui.collab_status_text = (
+                'collab: project picker timed out')
+            return
+        detail = result.get('detail') or ''
+        sep = ' — ' if detail else ''
+        self.root_ui.collab_status_text = (
+            f'collab: pick failed — {err}{sep}{detail}')
 
-    # ---------------- file picking -----------------
-    def pick_file(self):
-        chooser = FileChooserListView(filters=['*.lift', '*.xml'],
-                                      path=os.path.expanduser('~'))
-        box = BoxLayout(orientation='vertical')
-        box.add_widget(chooser)
-        row = BoxLayout(size_hint_y=None, height='40dp')
-        ok = Button(text='Open')
-        cancel = Button(text='Cancel')
-        row.add_widget(ok)
-        row.add_widget(cancel)
-        box.add_widget(row)
-        popup = Popup(title='Pick a LIFT file', content=box, size_hint=(0.9, 0.9))
-        ok.bind(on_release=lambda *_: (
-            self.load_file(chooser.selection[0]) if chooser.selection else None,
-            popup.dismiss()))
-        cancel.bind(on_release=lambda *_: popup.dismiss())
-        popup.open()
-
-    def load_file(self, path):
+    def load_file(self, path, analang=None):
         try:
-            self.api = LiftAPI(path)
+            self.api = LiftAPI(path, analang=analang)
         except Exception as e:
             traceback.print_exc()
             self._show_error(f'Failed to open {path}:\n{e}')
@@ -461,31 +459,41 @@ class ViewerApp(App):
         return False
 
     def open_sync_settings(self):
-        """Delegate to ``azt_collab_client.open_server_ui()`` — the
-        canonical sister-app helper. It builds the right PYTHONPATH
-        (via ``_spawn.build_spawn_env``), captures stderr, and returns
-        a structured ``{ok, pid|error, ...}`` dict we can surface."""
+        """Open the daemon settings UI via the canonical client helper.
+
+        On desktop this spawns ``python -m azt_collabd ui``; on Android
+        it dispatches a launch intent to the installed server APK (or
+        opens the install-prompt popup if the APK is missing). The
+        platform branching all lives in
+        ``azt_collab_client.open_server_ui``.
+        """
         try:
-            result = open_server_ui()
+            result = open_server_ui(on_status=self._set_collab_status)
         except Exception as ex:
             self.root_ui.collab_status_text = (
                 f'collab: open settings — {type(ex).__name__}: {ex}')
             return
         if result.get('ok'):
-            self.root_ui.collab_status_text = (
-                f'collab: settings UI running (pid {result["pid"]})')
+            if result.get('launched') == 'android-apk':
+                self.root_ui.collab_status_text = (
+                    'collab: opened AZT collaboration service')
+            else:
+                self.root_ui.collab_status_text = (
+                    f'collab: settings UI running (pid {result["pid"]})')
             return
+        if result.get('prompted'):
+            return  # the install-prompt popup is on screen; status already set
         err = result.get('error', 'unknown')
-        if err == 'desktop_only':
-            self.root_ui.collab_status_text = (
-                'collab: settings UI is desktop-only; '
-                'on Android use the server APK directly')
-            return
         if err == 'spawn_exited':
             detail = result.get('detail') or '(no output)'
             self.root_ui.collab_status_text = (
                 f'collab: settings UI exited '
                 f'rc={result.get("returncode")} — {detail}')
+            return
+        if err == 'launch_failed':
+            detail = result.get('detail') or ''
+            self.root_ui.collab_status_text = (
+                f'collab: launch server APK failed — {detail}')
             return
         self.root_ui.collab_status_text = f'collab: open settings — {err}'
 

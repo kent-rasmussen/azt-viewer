@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.3.3 — 2026-05-04
+
+### Changed — install-prompt + project-picker now go through the client
+
+- The Android install-prompt popup (server APK missing) moved out of
+  `main.py` and into the canonical client at
+  `azt_collab_client/ui/popups.py::install_server_apk_popup` so every
+  sister app gets the same prompt.
+  `azt_collab_client.open_server_ui()` now does the right thing on
+  Android: launch the installed server APK via
+  `getLaunchIntentForPackage('org.atoznback.aztcollab')`, or open the
+  install popup if it isn't installed (returning
+  `{'ok': False, 'error': 'server_apk_not_installed', 'prompted': True}`
+  so the host knows the popup is on screen). Bumps
+  `azt_collab_client` to **0.13.5**.
+- Dropped the viewer's local `_prompt_install_server_apk` and
+  `_launch_server_apk_android`; `open_sync_settings` is now a thin
+  call into `open_server_ui(on_status=…)`.
+- The toolbar's **Open LIFT…** button is now **Select project**.
+  Instead of presenting a Kivy file chooser, it spawns
+  `azt_collab_client.pick_project()` on a worker thread and routes the
+  result back to the main thread via `Clock.schedule_once` (the same
+  pattern the recorder uses). On desktop the picker spawns
+  `python -m azt_collabd projects`; on Android it dispatches an Intent
+  to the server APK's PickerActivity. Either way the result is a
+  registered project, and the returned `langcode` is forwarded to
+  `LiftAPI(..., analang=…)`.
+- `load_file(path, analang=None)`: new optional `analang` param,
+  passed straight through to `LiftAPI`.
+
+## 0.3.2 — 2026-05-02
+
+### Fixed — "Sync settings" launches the server APK on Android
+
+- After 0.3.1 routed `open_sync_settings` through
+  `azt_collab_client.open_server_ui()`, Android tap returned
+  `desktop_only` (the upstream's docstring acknowledges this and
+  notes a future Intent dispatch — not done yet). The viewer now
+  branches in `open_sync_settings`: desktop still defers to
+  `open_server_ui()`, Android calls a new `_launch_server_apk_android`
+  helper that uses `PackageManager.getLaunchIntentForPackage(
+  'org.atoznback.aztcollab')` to start the installed server APK's
+  launcher activity. If the APK isn't installed, it falls back to the
+  existing install-prompt popup (`_prompt_install_server_apk`).
+
 ## 0.3.1 — 2026-05-02
 
 ### Fixed — "Sync settings" delegated to the canonical client helper

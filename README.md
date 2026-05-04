@@ -1,6 +1,6 @@
 # azt-viewer
 
-Version: **0.3.1**
+Version: **0.3.3**
 
 A simple LIFT-file viewer that doubles as a sister-app smoke test for
 [`azt-collab`](../azt-collab/). It opens any LIFT lexicon and lets you
@@ -44,7 +44,9 @@ azt-viewer/
 python main.py /path/to/some.lift
 ```
 
-Run with no argument for a file picker.
+Run with no argument and tap **Select project** — the daemon (desktop)
+or installed server APK (Android) presents its own project picker and
+hands back a registered LIFT path.
 
 ## API exposed by `lift_api.LiftAPI`
 
