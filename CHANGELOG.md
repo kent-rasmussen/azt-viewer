@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.6.0 — 2026-05-04
+
+### Changed — adopt azt_collab_client 0.19.x contract updates
+
+- **Suite-wide last-opened project (`recent.last_project`).** New in
+  client 0.19.0: peers persist the most recently attached project's
+  langcode to `$AZT_HOME/config.json :: recent.last_langcode`, and the
+  next peer launch reads it back to land on the same project. The
+  viewer now writes `set_last_project(p.langcode)` from
+  `_set_collab_ready` and, on startup with no CLI arg, calls
+  `_auto_load_last_project()` from `on_start` — `last_project()` →
+  `open_project(langcode)` → `load_file(handle, analang=langcode)`.
+  Cross-peer convergence: opening a project in the recorder makes the
+  next viewer launch land on it (and vice versa).
+- **Path-vs-URI resolution for `Project.lift_path`.** The daemon's
+  stored `lift_path` is the canonical filesystem path it owns; on
+  desktop the peer's UID can `open()` it directly, on Android it
+  lives inside the server APK's private filesDir which the viewer
+  can't read. New `_peer_handle_for_project(p)` helper composes the
+  canonical `content://org.atoznback.aztcollab/<lang>/<file>.lift`
+  URI on Android (matching the picker's emission shape, so
+  `LiftHandle` and `_collab_attach`'s URI branch handle it the same
+  way) and returns `p.lift_path` directly on desktop.
+- **Drop the `contributor=APP_ID` leak in `request_sync`.** The viewer
+  was passing `'azt-viewer'` as the commit author, which the daemon's
+  `resolve_contributor()` (server-owned contributor since
+  `azt_collabd` 0.13.15) treats as an explicit override and stamps
+  verbatim into the commit. Empty string falls back to the user's
+  stored display name in `$AZT_HOME/config.json :: collab.contributor`
+  — the suite's single source of truth. Now `request_sync(langcode,
+  contributor='')`.
+- New imports added at the top of `main.py`: `last_project`,
+  `open_project`, `set_last_project`. `__all__` already exposed all
+  three from the package root.
+
+### Notes
+
+- The viewer's `_langcode_from_uri()` belt-and-braces fallback
+  introduced in 0.5.1 stays put; no change needed there.
+- No buildozer.spec change: the new client modules (`recent.py`,
+  `projects.py`'s `open_project` route) are pure-Python and ride into
+  the APK through the existing `azt_collab_client` symlink.
+
 ## 0.5.3 — 2026-05-04
 
 ### Changed — peer→daemon notes go in `azt_collab_client/NOTES_TO_DAEMON.md`

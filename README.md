@@ -1,6 +1,6 @@
 # azt-viewer
 
-Version: **0.5.3**
+Version: **0.6.0**
 
 A simple LIFT-file viewer that doubles as a sister-app smoke test for
 [`azt-collab`](../azt-collab/). It opens any LIFT lexicon and lets you
@@ -97,3 +97,10 @@ The viewer is wired as a peer client:
   read-only client picks up remote changes. Sync settings are reached
   through the daemon UI / server APK directly — there is no longer a
   separate button for them in the viewer.
+- On launch (with no CLI arg) the viewer reads
+  `azt_collab_client.last_project()` and, if a langcode is recorded,
+  resolves it via `open_project()` and lands on that LIFT
+  automatically. The same suite-wide `$AZT_HOME/config.json` store is
+  written by every peer that attaches to a project, so opening project
+  X in the recorder makes the next viewer launch land on X (and vice
+  versa).

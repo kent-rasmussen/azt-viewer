@@ -5,7 +5,7 @@ Usage:
 
 Run with no argument to get a project picker.
 """
-__version__ = "0.5.3"
+__version__ = "0.6.0"
 import os
 import sys
 import traceback
@@ -31,11 +31,14 @@ import azt_collab_client
 from azt_collab_client import (
     check_server_compat,
     is_content_uri,
+    last_project,
     list_projects,
+    open_project,
     pick_project,
     poll_job,
     register_project,
     request_sync,
+    set_last_project,
     translate_result,
 )
 from azt_collab_client.ui import icon_path
@@ -252,6 +255,8 @@ class ViewerApp(App):
         Clock.schedule_once(lambda dt: self._init_collab(), 0)
         if len(sys.argv) > 1 and os.path.isfile(sys.argv[1]):
             Clock.schedule_once(lambda dt: self.load_file(sys.argv[1]), 0)
+        else:
+            Clock.schedule_once(lambda dt: self._auto_load_last_project(), 0)
 
     # ---------------- collab init -----------------
     def _init_collab(self):
@@ -300,6 +305,53 @@ class ViewerApp(App):
 
     def _set_collab_status(self, msg):
         self.root_ui.collab_status_text = f'collab: {msg}'
+
+    # ---------------- auto-load last project -----------------
+    def _auto_load_last_project(self):
+        """Land on the suite-wide last-opened project if there is one.
+
+        ``last_project()`` (client 0.19.0) reads the langcode written
+        by whichever peer most recently attached — ours via
+        ``_set_collab_ready`` or another peer (recorder, etc.) via the
+        same shared ``$AZT_HOME/config.json`` store. Resolves the
+        langcode to a current path/URI through ``open_project``."""
+        try:
+            langcode = last_project()
+        except Exception:
+            return
+        if not langcode:
+            return
+        try:
+            proj = open_project(langcode)
+        except Exception:
+            return
+        if proj is None:
+            return
+        handle = self._peer_handle_for_project(proj)
+        if not handle:
+            return
+        self.load_file(handle, analang=proj.langcode)
+
+    @staticmethod
+    def _peer_handle_for_project(project):
+        """Return a path / URI string the peer's ``LiftHandle`` can open.
+
+        Desktop: ``project.lift_path`` is a regular filesystem path the
+        peer's UID can read. Android: the daemon's stored ``lift_path``
+        lives in the server APK's private filesDir, which the viewer's
+        UID can't ``open()`` — compose the canonical
+        ``content://org.atoznback.aztcollab/<lang>/<file>.lift`` URI
+        instead, matching the shape the picker emits."""
+        try:
+            from kivy.utils import platform
+        except Exception:
+            platform = ''
+        if platform == 'android':
+            basename = (os.path.basename(project.lift_path)
+                        or f'{project.langcode}.lift')
+            return (f'content://org.atoznback.aztcollab/'
+                    f'{project.langcode}/{basename}')
+        return project.lift_path or ''
 
     # ---------------- project picking -----------------
     def select_project(self):
@@ -444,6 +496,10 @@ class ViewerApp(App):
             f'collab: project "{p.langcode}" — {p.working_dir} '
             f'(remote: {p.remote_url or "none"})'
         )
+        try:
+            set_last_project(p.langcode)
+        except Exception as ex:
+            print(f'[recent] set_last_project: {ex}', file=sys.stderr)
 
     # ---------------- refresh (sync + reload) -----------------
     def do_refresh(self):
@@ -459,7 +515,9 @@ class ViewerApp(App):
         langcode = self.project.langcode
         self.root_ui.collab_status_text = f'collab: refreshing {langcode}…'
         try:
-            job_id = request_sync(langcode, contributor=APP_ID)
+            # Empty contributor: daemon's resolve_contributor() falls
+            # back to the user-set display name in config.json.
+            job_id = request_sync(langcode, contributor='')
         except Exception as e:
             self.root_ui.collab_status_text = f'collab: refresh failed — {e}'
             return
