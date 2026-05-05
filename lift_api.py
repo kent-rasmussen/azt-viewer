@@ -41,6 +41,21 @@ def _form_text(form_parent_node):
     return out
 
 
+def _audio_basename_from(form_parent_node):
+    """Return the audio filename text from a ``<form lang="*-x-audio">``
+    child, or '' if none. Mirrors the recorder's storage convention:
+    ``<citation><form lang="{vernlang}-Zxxx-x-audio"><text>foo.wav</text>``."""
+    if form_parent_node is None:
+        return ''
+    for f in form_parent_node.findall('form'):
+        lang = (f.get('lang') or '').lower()
+        if '-x-audio' in lang:
+            t = f.findtext('text')
+            if t:
+                return t.strip()
+    return ''
+
+
 class _FormHolder:
     """Stand-in for the old Lexeme/Citation FormParent objects.
 
@@ -97,15 +112,22 @@ class Sense:
 
 
 class Entry:
-    __slots__ = ('node', '_node', 'guid', 'lx', 'lc', 'senses')
+    __slots__ = ('node', '_node', 'guid', 'lx', 'lc', 'senses',
+                 'audio_filename')
 
     def __init__(self, node):
         self.node = node
         self._node = node
         self.guid = node.get('guid', '')
-        self.lx = _FormHolder(node.find('lexical-unit'))
-        self.lc = _FormHolder(node.find('citation'))
+        lex = node.find('lexical-unit')
+        cit = node.find('citation')
+        self.lx = _FormHolder(lex)
+        self.lc = _FormHolder(cit)
         self.senses = [Sense(s, self) for s in node.findall('sense')]
+        # Audio is conventionally on <citation> per the recorder's
+        # write-back path; check <lexical-unit> too for legacy entries.
+        self.audio_filename = (_audio_basename_from(cit)
+                               or _audio_basename_from(lex))
 
     def get(self, name, default=None):
         return self.node.get(name, default)

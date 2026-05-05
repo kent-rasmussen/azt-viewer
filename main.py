@@ -5,7 +5,7 @@ Usage:
 
 Run with no argument to get a project picker.
 """
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 import os
 import sys
 import traceback
@@ -29,6 +29,8 @@ from lift_api import LiftAPI
 
 import azt_collab_client
 from azt_collab_client import (
+    S,
+    audio_uri_for,
     check_server_compat,
     is_content_uri,
     last_project,
@@ -50,7 +52,7 @@ APP_ID = 'azt-viewer'
 ROW_HEIGHT_DP = 36
 ROW_SPACING_DP = 1
 
-ICON_SYNC = icon_path('sync_light')
+ICON_SYNC = icon_path('sync_dark')
 
 
 def _langcode_from_uri(uri):
@@ -89,6 +91,7 @@ KV = '''
     form: ''
     ps: ''
     glosses: ''
+    audio_filename: ''
     orientation: 'horizontal'
     size_hint_y: None
     height: dp(36)
@@ -100,6 +103,16 @@ KV = '''
         Rectangle:
             pos: self.pos
             size: self.size
+    Button:
+        text: '▶'
+        size_hint_x: None
+        width: dp(28)
+        background_normal: ''
+        background_color: 0.22, 0.45, 0.30, 1 if root.audio_filename else 0
+        color: 1, 1, 1, 1
+        disabled: not root.audio_filename
+        opacity: 1 if root.audio_filename else 0
+        on_release: app.play_audio_for(root.audio_filename)
     Label:
         text: root.form
         bold: True
@@ -249,6 +262,8 @@ class ViewerApp(App):
         Builder.load_string(KV)
         self.root_ui = RootUI()
         self._letter_index = {}
+        self._sound = None           # SoundLoader handle (desktop)
+        self._media_players = []     # MediaPlayer refs (Android)
         return self.root_ui
 
     def on_start(self):
@@ -326,6 +341,14 @@ class ViewerApp(App):
         except Exception:
             return
         if proj is None:
+            return
+        # Out-of-band wipe / external rm: daemon's stat shows the
+        # canonical LIFT vanished. Fall through to the picker rather
+        # than crash on a not-found.
+        if not getattr(proj, 'lift_exists', True):
+            self.root_ui.collab_status_text = (
+                f'collab: last project "{proj.langcode}" — LIFT file '
+                'no longer present, use Select project')
             return
         handle = self._peer_handle_for_project(proj)
         if not handle:
@@ -528,6 +551,7 @@ class ViewerApp(App):
         self._sync_job_id = job_id
         self._sync_deadline = 30.0
         self._sync_started = 0.0
+        self._sync_retried = False
         Clock.schedule_interval(self._poll_refresh_job, 0.5)
 
     def _poll_refresh_job(self, dt):
@@ -548,6 +572,28 @@ class ViewerApp(App):
                 return False
             return True
         result = info.get('result')
+        # Daemon was killed mid-job (OOM / restart) and respawned; the
+        # worker thread's state is gone. Spec: treat as transient and
+        # retry the underlying op once. Single retry to bound the loop
+        # — a second JOB_INTERRUPTED surfaces as a refresh failure.
+        if (result and result.has(S.JOB_INTERRUPTED)
+                and not getattr(self, '_sync_retried', False)):
+            self._sync_retried = True
+            try:
+                new_id = request_sync(self.project.langcode, contributor='')
+            except Exception as e:
+                self.root_ui.collab_status_text = (
+                    f'collab: refresh failed on retry — {e}')
+                return False
+            if not new_id:
+                self.root_ui.collab_status_text = (
+                    'collab: refresh failed on retry — server unreachable')
+                return False
+            self._sync_job_id = new_id
+            self._sync_started = 0.0
+            self.root_ui.collab_status_text = (
+                'collab: server respawned mid-sync, retrying…')
+            return True
         msg = translate_result(result) if result else 'no result'
         self.root_ui.collab_status_text = f'collab: refreshed — {msg}'
         if self.api:
@@ -608,7 +654,12 @@ class ViewerApp(App):
                         parts.append(f'{l}: {g}')
                         break
             glosses = '  ·  '.join(parts)
-            rows.append({'form': form, 'ps': ps, 'glosses': glosses})
+            rows.append({
+                'form': form,
+                'ps': ps,
+                'glosses': glosses,
+                'audio_filename': getattr(e, 'audio_filename', '') or '',
+            })
             if form:
                 letter = form[:1].upper()
                 letter_index.setdefault(letter, i)
@@ -642,6 +693,87 @@ class ViewerApp(App):
             return
         offset = target * row_h
         rv.scroll_y = max(0.0, min(1.0, 1.0 - offset / scrollable))
+
+    # ---------------- audio playback -----------------
+    def play_audio_for(self, basename):
+        """Play the audio file ``basename`` belonging to the currently
+        loaded LIFT. Resolves to a sibling ``audio/<basename>`` URI on
+        Android (server APK provider) or a path on desktop, mirroring
+        the recorder's ``play_audio`` dispatch."""
+        if not basename or not self.api:
+            return
+        try:
+            target = audio_uri_for(self.api.filename, basename)
+        except Exception as ex:
+            print(f'[audio] resolve {basename!r} failed: {ex}',
+                  file=sys.stderr)
+            return
+        try:
+            from kivy.utils import platform
+        except Exception:
+            platform = ''
+        if platform == 'android':
+            self._play_android(target)
+        else:
+            self._play_desktop(target)
+
+    def _play_android(self, target):
+        try:
+            from jnius import autoclass
+            MediaPlayer = autoclass('android.media.MediaPlayer')
+            mp = MediaPlayer()
+            if isinstance(target, str) and target.startswith('content://'):
+                Uri = autoclass('android.net.Uri')
+                PythonActivity = autoclass(
+                    'org.kivy.android.PythonActivity')
+                mp.setDataSource(PythonActivity.mActivity, Uri.parse(target))
+            else:
+                mp.setDataSource(target)
+            mp.prepare()
+            # Hold a ref so the player isn't GC'd while it plays;
+            # release on poll once it finishes.
+            self._media_players.append(mp)
+            mp.start()
+
+            def _check(dt, _mp=mp):
+                try:
+                    if _mp.isPlaying():
+                        return True
+                except Exception:
+                    pass
+                try:
+                    _mp.release()
+                except Exception:
+                    pass
+                if _mp in self._media_players:
+                    self._media_players.remove(_mp)
+                return False
+
+            Clock.schedule_interval(_check, 0.25)
+        except Exception as ex:
+            print(f'[audio] android play failed: {ex}', file=sys.stderr)
+
+    def _play_desktop(self, target):
+        try:
+            from kivy.core.audio import SoundLoader
+        except Exception as ex:
+            print(f'[audio] SoundLoader unavailable: {ex}', file=sys.stderr)
+            return
+        prev = self._sound
+        if prev is not None:
+            try:
+                prev.stop()
+                prev.unload()
+            except Exception:
+                pass
+            self._sound = None
+        sound = SoundLoader.load(target)
+        if not sound:
+            print(f'[audio] failed to load {target!r}', file=sys.stderr)
+            return
+        # Persist; SDL2 stops if the SoundLoader object is GC'd.
+        self._sound = sound
+        sound.play()
 
     def _show_error(self, msg):
         Popup(title='Error',

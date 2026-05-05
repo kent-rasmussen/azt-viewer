@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.7.0 — 2026-05-05
+
+### Added — audio playback per entry
+
+- `lift_api.Entry.audio_filename` — populated from
+  `<citation><form lang="*-x-audio"><text>` (recorder's storage
+  convention), with a fallback look-up under `<lexical-unit>` for
+  legacy entries.
+- `EntryRow` viewclass now renders a small green play button for
+  any row whose entry carries an `audio_filename`. Rows without
+  audio render an invisible / disabled placeholder so column
+  alignment stays uniform across the list.
+- `ViewerApp.play_audio_for(basename)` resolves the sibling audio
+  file via `azt_collab_client.audio_uri_for(self.api.filename, …)`
+  — same call shape on desktop (returns
+  `<lift_dir>/audio/<basename>`) and Android (returns
+  `content://org.atoznback.aztcollab/<lang>/audio/<basename>`).
+  Playback dispatch mirrors the recorder's:
+  - **Android:** `MediaPlayer.setDataSource(ctx, Uri.parse(uri))` for
+    URI projects, path overload otherwise. The MediaPlayer is held
+    on `self._media_players` while playing and released by a
+    Clock-driven poll once `isPlaying()` clears.
+  - **Desktop:** `SoundLoader.load(path)`; the loaded `Sound` is
+    pinned on `self._sound` because SDL2 stops if the loader is
+    GC'd mid-playback.
+
+### Changed — close two `azt_collab_client/CLAUDE.md` compliance gaps
+
+- `_auto_load_last_project` now checks `Project.lift_exists` before
+  handing the path to `LiftHandle`. A False value (out-of-band wipe
+  / external `rm`) falls through to a status message rather than
+  crashing on a not-found.
+- `_poll_refresh_job` now treats `Result.has(S.JOB_INTERRUPTED)`
+  (daemon killed mid-job, respawned) as transient: re-issues
+  `request_sync` once with the same langcode and resets the
+  poll-deadline. A second `JOB_INTERRUPTED` surfaces as a refresh
+  failure rather than spinning forever.
+
+## 0.6.1 — 2026-05-04
+
+### Changed
+
+- Refresh icon now uses `sync_dark` to match the dark header background
+  (was `sync_light`, which rendered as a dark-on-dark glyph).
+
 ## 0.6.0 — 2026-05-04
 
 ### Changed — adopt azt_collab_client 0.19.x contract updates
