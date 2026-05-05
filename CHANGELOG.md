@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.1 — 2026-05-05
+
+### Fixed
+
+- Play button rendered the U+25B6 glyph as a tofu/missing-character
+  box on platforms whose default Kivy font (Roboto) lacks that
+  codepoint. Replaced the text glyph with a canvas-drawn `Triangle`
+  on `canvas.after`, so the icon is font-independent and crisp at
+  any DPI. Triangle is gated on `root.audio_filename` (alpha 0
+  when no audio) so the placeholder cell stays invisible.
+
 ## 0.7.0 — 2026-05-05
 
 ### Added — audio playback per entry

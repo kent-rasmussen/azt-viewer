@@ -5,7 +5,7 @@ Usage:
 
 Run with no argument to get a project picker.
 """
-__version__ = "0.7.0"
+__version__ = "0.7.1"
 import os
 import sys
 import traceback
@@ -104,15 +104,21 @@ KV = '''
             pos: self.pos
             size: self.size
     Button:
-        text: '▶'
         size_hint_x: None
         width: dp(28)
         background_normal: ''
         background_color: 0.22, 0.45, 0.30, 1 if root.audio_filename else 0
-        color: 1, 1, 1, 1
         disabled: not root.audio_filename
         opacity: 1 if root.audio_filename else 0
         on_release: app.play_audio_for(root.audio_filename)
+        canvas.after:
+            Color:
+                rgba: 1, 1, 1, 1 if root.audio_filename else 0
+            Triangle:
+                points:
+                    [self.center_x - dp(4), self.center_y + dp(7),
+                    self.center_x - dp(4), self.center_y - dp(7),
+                    self.center_x + dp(7), self.center_y]
     Label:
         text: root.form
         bold: True
