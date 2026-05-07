@@ -5,7 +5,7 @@ Usage:
 
 Run with no argument to get a project picker.
 """
-__version__ = "0.7.1"
+__version__ = "0.8.0"
 import os
 import sys
 import traceback
@@ -46,6 +46,8 @@ from azt_collab_client import (
 from azt_collab_client.ui import icon_path
 from azt_collab_client.ui.popups import install_server_apk_popup
 from azt_collab_client.rpc import ServerUnavailable
+
+from appinfo import APP_NAME
 
 APP_ID = 'azt-viewer'
 
@@ -278,6 +280,41 @@ class ViewerApp(App):
             Clock.schedule_once(lambda dt: self.load_file(sys.argv[1]), 0)
         else:
             Clock.schedule_once(lambda dt: self._auto_load_last_project(), 0)
+        # One-shot install/update workflow. bootstrap() runs the
+        # server-APK install/update prompts and the viewer's own
+        # self-update probe in sequence; on Android only, no-op
+        # everywhere else. Defer one frame so the UI is up before
+        # any popup. See azt_collab_client/ui/bootstrap.py.
+        Clock.schedule_once(lambda dt: self._run_bootstrap(), 0.5)
+
+    def _run_bootstrap(self):
+        """Drive the suite-wide install/update workflow.
+
+        Delegates to ``azt_collab_client.ui.bootstrap`` so the
+        server-APK install/update prompts and the viewer's own
+        self-update probe share one canonical implementation across
+        every peer in the suite. Status callbacks route into the
+        viewer's existing collab-status line; popups marshal to the
+        UI thread inside the helper. Non-Android hosts no-op."""
+        from azt_collab_client.ui import bootstrap
+        bootstrap(
+            peer_repo='kent-rasmussen/azt-viewer',
+            peer_version=__version__,
+            peer_asset_filename='azt_viewer.apk',
+            peer_display_name=APP_NAME,
+            on_status=self._log_bootstrap_status,
+            on_error=self._log_bootstrap_status,
+        )
+
+    def _log_bootstrap_status(self, message):
+        """Surface bootstrap progress / errors. Routes to the viewer's
+        collab-status line if the UI is up, and prints to stderr so
+        desktop devs and Android logcat see it too."""
+        print(f'[bootstrap] {message}', file=sys.stderr)
+        try:
+            self.root_ui.collab_status_text = f'collab: {message}'
+        except Exception:
+            pass
 
     # ---------------- collab init -----------------
     def _init_collab(self):

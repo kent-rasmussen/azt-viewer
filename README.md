@@ -1,23 +1,29 @@
 # azt-viewer
 
-Version: **0.6.0**
+Version: **0.8.0**
 
 A simple LIFT-file viewer that doubles as a sister-app smoke test for
 [`azt-collab`](../azt-collab/). It opens any LIFT lexicon and lets you
-scroll through forms and glosses, jump by first letter, and full-text
-search across forms and glosses.
+scroll through forms and glosses, jump by first letter, full-text
+search across forms and glosses, and play any per-entry audio that
+the lexicon carries.
 
 ## What it is
 
 Two things in one small Kivy app:
 
 1. **A LIFT reader.** Drop in any `.lift` file and get a single
-   full-width list: each row is `form · POS · glosses` (one per sense,
-   joined). A thin A‑Z rail on the left jumps the scroll to the first
-   entry starting with a given letter. The header is one search field +
+   full-width list: each row is `▶ · form · POS · glosses` (one
+   gloss per sense, joined). The leading green play cell is rendered
+   as a canvas-drawn `Triangle` (font-independent, crisp at any DPI)
+   and only appears for entries that carry a recorder-style
+   `<form lang="*-x-audio">` filename — silent rows render an
+   invisible placeholder so the column alignment stays uniform. A
+   thin A‑Z rail on the left jumps the scroll to the first entry
+   starting with a given letter. The header is one search field +
    a `Search` button (matches both headword and gloss across every
-   language), a `Select project` button, and a `↻` refresh button that
-   pulls from remote and re-renders.
+   language), a `Select project` button, and a `↻` refresh button
+   that pulls from remote and re-renders.
 2. **A peer-client demo for `azt-collab`.** The repo is laid out as a
    sister app per `README_NewClient.txt`: it symlinks `azt_collab_client`,
    `examples`, and `android/` from `../azt-collab/`. There is no bundled
@@ -48,15 +54,21 @@ azt-viewer/
 python main.py /path/to/some.lift
 ```
 
-Run with no argument and tap **Select project** — the daemon (desktop)
-or installed server APK (Android) presents its own project picker and
-hands back a registered LIFT path.
+Run with no argument and the viewer auto-loads the suite-wide
+last-opened project (the langcode written to `$AZT_HOME/config.json`
+by whichever peer most recently attached). If there is no recorded
+project — or the recorded project's LIFT no longer exists — tap
+**Select project** and the daemon (desktop) or installed server APK
+(Android) presents its own project picker and hands back a
+registered LIFT path.
 
 ## API exposed by `lift_api.LiftAPI`
 
 This is the surface listed in `agenda.xml`. It wraps a local `LiftXML`
 defined in the same file — pure stdlib, no dependency on the desktop
-`azt/` tree.
+`azt/` tree. `Entry.audio_filename` (added in 0.7.0) is the recorder's
+per-entry audio filename (the `<form lang="*-x-audio">` text inside
+`<citation>` or, as a fallback, `<lexical-unit>`).
 
 | Method | What it returns |
 |--------|-----------------|
@@ -83,24 +95,77 @@ The collab side follows `README_NewClient.txt` verbatim — peers link
 `azt_collab_client` only, never `azt_collabd`. `examples/sister_app.py`
 is the canonical reachability + register + sync demo.
 
-The viewer is wired as a peer client:
+The viewer is wired as a peer client (current contract: client
+**0.28.x**, `MIN_SERVER_VERSION = 0.27.0`):
 
-- On startup it calls `azt_collab_client.configure(app_id='azt-viewer')`
-  and `check_server_compat()` and surfaces the result in a status line
-  under the search bar.
+- On startup (after first paint, deferred 0.5 s) it calls
+  `azt_collab_client.ui.bootstrap(...)` — the canonical 0.28.x
+  one-call peer entry point. On Android, `bootstrap` runs
+  `check_server_compat`, disambiguates "server APK absent" from
+  "daemon unreachable" via `PackageManager.getPackageInfo`, and
+  pops the appropriate Yes/No prompt:
+  - **server APK absent** → "Install AZT Collaboration?" → on Yes,
+    downloads the latest `azt_collab.apk` from
+    `kent-rasmussen/azt-collab` and dispatches Android's system
+    installer.
+  - **server too old** → "Update AZT Collaboration?" → same install
+    path.
+  - **client too old** → probes the viewer's own latest release
+    (`kent-rasmussen/azt-viewer`) → "Update A‑Z+T Viewer?" → self-
+    installs.
+  - Decline memory persists at
+    `$AZT_HOME/config.json :: bootstrap.declined.<repo>=<version>`,
+    so a "Not now" tap suppresses the prompt until upstream cuts a
+    new version.
+  - Desktop hosts no-op the bootstrap (no APKs to install).
+  Status / progress strings ("Checking installation…",
+  "Downloading 45 %…") route into the existing collab-status
+  line below the search bar via `_log_bootstrap_status`. Buildozer
+  requirement: `REQUEST_INSTALL_PACKAGES` in `android.permissions`
+  (see `buildozer.spec.tmpl`).
+- It also calls `azt_collab_client.configure(app_id='azt-viewer')`
+  and `check_server_compat()` from `_init_collab` for the same
+  status surface; the picker-driven `install_server_apk_popup`
+  fallback (below) stays in place for the rare case where the user
+  declined the boot prompt and later wants to install via Select
+  project.
 - On opening a LIFT file it asks the daemon for a registered project
-  whose `lift_path` or `working_dir` matches; if none exists it
-  registers one keyed by the first analang (or the parent dir name)
-  via `register_project`.
-- The header's `↻` refresh button calls `request_sync`, polls
-  `poll_job` to completion, and reloads the LIFT from disk so the
-  read-only client picks up remote changes. Sync settings are reached
-  through the daemon UI / server APK directly — there is no longer a
-  separate button for them in the viewer.
+  whose `langcode` matches the picker's emitted `langcode` extra
+  (Android) or whose `lift_path` / `working_dir` matches (desktop /
+  CLI-arg flow). If none exists and the input is a regular path, it
+  registers one keyed by the first analang via `register_project`.
+- **Select project** (the toolbar button) calls
+  `azt_collab_client.pick_project()` on a worker thread. On Android
+  this dispatches an Intent to the server APK's PickerActivity; if
+  the APK isn't installed the call returns
+  `{'error': 'server_apk_not_installed'}` and the viewer shows
+  `azt_collab_client.ui.popups.install_server_apk_popup` — second
+  chance to install for users who declined the bootstrap prompt at
+  launch.
+- The header's `↻` refresh button calls
+  `request_sync(langcode, contributor='')` (empty contributor lets
+  the daemon's `resolve_contributor()` fall back to the user's
+  display name in `$AZT_HOME/config.json :: collab.contributor`),
+  polls `poll_job` to completion, and reloads the LIFT from disk so
+  the read-only client picks up remote changes. A `Result.has(
+  S.JOB_INTERRUPTED)` (daemon killed mid-job, respawned) is treated
+  as transient and retried once before being surfaced as a refresh
+  failure. Sync settings are reached through the daemon UI / server
+  APK directly — there is no longer a separate button for them in
+  the viewer.
 - On launch (with no CLI arg) the viewer reads
   `azt_collab_client.last_project()` and, if a langcode is recorded,
   resolves it via `open_project()` and lands on that LIFT
   automatically. The same suite-wide `$AZT_HOME/config.json` store is
   written by every peer that attaches to a project, so opening project
   X in the recorder makes the next viewer launch land on X (and vice
-  versa).
+  versa). If `Project.lift_exists` is False (out-of-band wipe / external
+  `rm`) the viewer falls through to a status message rather than
+  crashing on a not-found.
+- Per-entry audio playback (added in 0.7.0) resolves the sibling audio
+  file via `azt_collab_client.audio_uri_for(self.api.filename, …)` —
+  same call shape on desktop (returns
+  `<lift_dir>/audio/<basename>`) and Android (returns
+  `content://org.atoznback.aztcollab/<lang>/audio/<basename>`).
+  Android plays through `MediaPlayer.setDataSource(ctx, Uri.parse(uri))`;
+  desktop plays through Kivy's `SoundLoader`.

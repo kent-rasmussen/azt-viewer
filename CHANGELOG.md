@@ -1,5 +1,76 @@
 # Changelog
 
+## 0.8.0 — 2026-05-06
+
+### Added — adopt `azt_collab_client.ui.bootstrap` (one-call peer entry point)
+
+- New `_run_bootstrap` / `_log_bootstrap_status` on `ViewerApp`,
+  scheduled from `on_start` (deferred 0.5 s so first paint isn't
+  blocked). Delegates to `azt_collab_client.ui.bootstrap` with
+  `peer_repo='kent-rasmussen/azt-viewer'`,
+  `peer_asset_filename='azt_viewer.apk'`, and `peer_display_name`
+  from `appinfo.APP_NAME`. Status / error callbacks route into the
+  existing `root_ui.collab_status_text` line so progress
+  ("Checking installation…", "Downloading 45 %…", etc.) is visible
+  in the same status surface as the rest of the collab wiring.
+- This is the canonical 0.28.x integration recipe documented in
+  `azt_collab_client/CLAUDE.md`. Behaviour change vs. 0.7.x: on
+  Android, a fresh launch with the server APK absent now pops a
+  "Install AZT Collaboration?" Yes/No (decline memory persisted in
+  `$AZT_HOME/config.json :: bootstrap.declined.<repo>`); the
+  helper also handles `server_too_old` ("Update AZT Collaboration?")
+  and `client_too_old` (probes the viewer's own latest release →
+  "Update A‑Z+T Viewer?"). Desktop hosts no-op. Replaces the
+  pre-0.8.0 behaviour where the install popup was reachable only
+  via Select project → `pick_project()` →
+  `'server_apk_not_installed'`.
+- The hand-rolled boot path (`_init_collab` setting a
+  "use Select project to start" status string when
+  `check_server_compat` returns `'server_unreachable'`, plus its
+  dead `except ServerUnavailable` branch) stays in place — bootstrap
+  runs alongside it, both write to the same status line, and the
+  picker-driven install fallback is still useful when a user
+  declined the boot prompt and later actually wants to install.
+
+### Build
+
+- `buildozer.spec.tmpl`: added `REQUEST_INSTALL_PACKAGES` to
+  `android.permissions`. Without it Android silently no-ops the
+  install intent that `bootstrap` dispatches and the user is stuck
+  on the prompt with no installer launch. Matches the recorder's
+  spec. Android 8+ also requires the user to flip the per-source
+  "Install unknown apps" toggle the first time; the client's
+  `check_for_update` helper detects that and routes to
+  `Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES`.
+
+### Notes
+
+- No buildozer-side requirement bump. The `bootstrap` module and
+  its `check_for_update` dependency are pure-Python (jnius +
+  urllib + Kivy popups) and ride into the APK through the existing
+  `azt_collab_client` symlink.
+- The README's pre-0.8.0 caveat ("the install popup is reached on
+  demand via the picker — no boot-time auto-prompt") was rewritten
+  to reflect the new flow.
+
+## 0.7.2 — 2026-05-06
+
+### Docs
+
+- `README.md` was three release tags behind (still claimed 0.6.0 and
+  described the pre-0.7.0 surface). Brought it forward to 0.7.2:
+  bumped the version line, added the per-entry audio-play row to the
+  "What it is" section, and rewrote the sister-app wiring bullets so
+  the install-prompt path is described accurately. Specifically:
+  the viewer **does not** auto-prompt the install popup at startup
+  — `check_server_compat()` swallows `ServerUnavailable` internally
+  and returns `'server_unreachable'`, so the boot path only shows a
+  status hint. The install popup is reached via **Select project**
+  (`pick_project()` → `'server_apk_not_installed'` →
+  `install_server_apk_popup`). Updated the wiring section to say
+  exactly that so future readers don't expect a behaviour that
+  isn't there.
+
 ## 0.7.1 — 2026-05-05
 
 ### Fixed
