@@ -5,7 +5,7 @@ Usage:
 
 Run with no argument to get a project picker.
 """
-__version__ = "0.8.0"
+__version__ = "0.8.2"
 import os
 import sys
 import traceback
@@ -44,8 +44,6 @@ from azt_collab_client import (
     translate_result,
 )
 from azt_collab_client.ui import icon_path
-from azt_collab_client.ui.popups import install_server_apk_popup
-from azt_collab_client.rpc import ServerUnavailable
 
 from appinfo import APP_NAME
 
@@ -275,16 +273,16 @@ class ViewerApp(App):
         return self.root_ui
 
     def on_start(self):
-        Clock.schedule_once(lambda dt: self._init_collab(), 0)
+        # CLI-arg path doesn't need the daemon: load the file directly
+        # and let _collab_attach handle (or skip) project registration
+        # later when bootstrap completes.
         if len(sys.argv) > 1 and os.path.isfile(sys.argv[1]):
             Clock.schedule_once(lambda dt: self.load_file(sys.argv[1]), 0)
-        else:
-            Clock.schedule_once(lambda dt: self._auto_load_last_project(), 0)
         # One-shot install/update workflow. bootstrap() runs the
         # server-APK install/update prompts and the viewer's own
-        # self-update probe in sequence; on Android only, no-op
-        # everywhere else. Defer one frame so the UI is up before
-        # any popup. See azt_collab_client/ui/bootstrap.py.
+        # self-update probe in sequence; on Android only, on desktop
+        # it fires on_done immediately. Defer one frame so the UI is
+        # up before any popup. See azt_collab_client/CLAUDE.md.
         Clock.schedule_once(lambda dt: self._run_bootstrap(), 0.5)
 
     def _run_bootstrap(self):
@@ -295,7 +293,11 @@ class ViewerApp(App):
         self-update probe share one canonical implementation across
         every peer in the suite. Status callbacks route into the
         viewer's existing collab-status line; popups marshal to the
-        UI thread inside the helper. Non-Android hosts no-op."""
+        UI thread inside the helper. ``on_done`` runs the viewer's
+        startup RPCs once the daemon is confirmed reachable
+        (client 0.28.5+ guarantees this — pre-0.28.5 fired
+        ``on_done`` even with the install popup up, which forced
+        peers into defensive try/except wrapping)."""
         from azt_collab_client.ui import bootstrap
         bootstrap(
             peer_repo='kent-rasmussen/azt-viewer',
@@ -304,7 +306,19 @@ class ViewerApp(App):
             peer_display_name=APP_NAME,
             on_status=self._log_bootstrap_status,
             on_error=self._log_bootstrap_status,
+            on_done=self._on_bootstrap_done,
         )
+
+    def _on_bootstrap_done(self):
+        """Bootstrap's terminal callback: daemon is reachable (or this
+        is desktop and the helper short-circuited to no-op). Now run
+        the startup RPCs that previously fired at t=0 and raced the
+        install popup. Skips ``_auto_load_last_project`` if the user
+        passed an explicit LIFT path on the CLI — that file's already
+        loading."""
+        self._init_collab()
+        if not (len(sys.argv) > 1 and os.path.isfile(sys.argv[1])):
+            self._auto_load_last_project()
 
     def _log_bootstrap_status(self, message):
         """Surface bootstrap progress / errors. Routes to the viewer's
@@ -318,12 +332,17 @@ class ViewerApp(App):
 
     # ---------------- collab init -----------------
     def _init_collab(self):
+        """Surface the server-compat handshake in the status line.
+
+        Install/update prompts are owned by ``bootstrap()`` (scheduled
+        from ``on_start``); this method only reports state. A
+        ``server_unreachable`` here just means bootstrap will pop the
+        "Install AZT Collaboration?" dialog momentarily — don't draw
+        a competing popup or even tell the user to "tap to install"
+        (bootstrap is about to ask)."""
         try:
             azt_collab_client.configure(app_id=APP_ID)
             compat = check_server_compat()
-        except ServerUnavailable as e:
-            self._handle_server_unavailable(e)
-            return
         except Exception as e:
             self.root_ui.collab_status_text = f'collab: error — {e}'
             return
@@ -341,28 +360,10 @@ class ViewerApp(App):
                 f'(client {compat.get("client_version")} < '
                 f'{compat.get("min_required")}) — please update azt-viewer')
         elif compat.get('error') == 'server_unreachable':
-            self.root_ui.collab_status_text = (
-                'collab: server unreachable — use Select project to start')
+            self.root_ui.collab_status_text = 'collab: server unreachable'
         else:
             self.root_ui.collab_status_text = (
                 f'collab: handshake failed — {compat.get("error", "unknown")}')
-
-    def _handle_server_unavailable(self, exc):
-        reason = str(exc) or 'server_unavailable'
-        try:
-            from kivy.utils import platform
-        except Exception:
-            platform = ''
-        if platform == 'android' and 'server_apk_not_installed' in reason:
-            self.root_ui.collab_status_text = (
-                'collab: AZT collaboration service not installed — '
-                'tap to install')
-            install_server_apk_popup(on_status=self._set_collab_status)
-            return
-        self.root_ui.collab_status_text = f'collab: unavailable — {reason}'
-
-    def _set_collab_status(self, msg):
-        self.root_ui.collab_status_text = f'collab: {msg}'
 
     # ---------------- auto-load last project -----------------
     def _auto_load_last_project(self):
@@ -372,17 +373,17 @@ class ViewerApp(App):
         by whichever peer most recently attached — ours via
         ``_set_collab_ready`` or another peer (recorder, etc.) via the
         same shared ``$AZT_HOME/config.json`` store. Resolves the
-        langcode to a current path/URI through ``open_project``."""
-        try:
-            langcode = last_project()
-        except Exception:
-            return
+        langcode to a current path/URI through ``open_project``.
+
+        Both client calls swallow ``ServerUnavailable`` internally
+        (returning ``''`` / ``None``); no peer-side try/except needed
+        — gating this method behind ``bootstrap.on_done`` already
+        guarantees the daemon is reachable on Android, and desktop
+        no-ops fall through naturally."""
+        langcode = last_project()
         if not langcode:
             return
-        try:
-            proj = open_project(langcode)
-        except Exception:
-            return
+        proj = open_project(langcode)
         if proj is None:
             return
         # Out-of-band wipe / external rm: daemon's stat shows the
@@ -453,12 +454,6 @@ class ViewerApp(App):
         if err == 'cancelled':
             self.root_ui.collab_status_text = (
                 'collab: project pick cancelled')
-            return
-        if err == 'server_apk_not_installed':
-            self.root_ui.collab_status_text = (
-                'collab: AZT collaboration service not installed — '
-                'tap to install')
-            install_server_apk_popup(on_status=self._set_collab_status)
             return
         if err == 'timeout':
             self.root_ui.collab_status_text = (

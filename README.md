@@ -1,6 +1,6 @@
 # azt-viewer
 
-Version: **0.8.0**
+Version: **0.8.2**
 
 A simple LIFT-file viewer that doubles as a sister-app smoke test for
 [`azt-collab`](../azt-collab/). It opens any LIFT lexicon and lets you
@@ -123,12 +123,18 @@ The viewer is wired as a peer client (current contract: client
   line below the search bar via `_log_bootstrap_status`. Buildozer
   requirement: `REQUEST_INSTALL_PACKAGES` in `android.permissions`
   (see `buildozer.spec.tmpl`).
-- It also calls `azt_collab_client.configure(app_id='azt-viewer')`
-  and `check_server_compat()` from `_init_collab` for the same
-  status surface; the picker-driven `install_server_apk_popup`
-  fallback (below) stays in place for the rare case where the user
-  declined the boot prompt and later wants to install via Select
-  project.
+- Bootstrap's `on_done` runs the viewer's startup RPCs
+  (`_init_collab` for the compat status line and
+  `_auto_load_last_project` for the suite-wide last-opened-project
+  auto-load). 0.28.5+ guarantees `on_done` only fires when the
+  daemon is reachable; 0.28.6 re-fires bootstrap after the system
+  installer completes so `on_done` runs automatically post-install
+  without a manual relaunch. Result: no "server unreachable" status
+  flicker before the install popup, and no over-defensive
+  try/except wrapping around the early RPCs.
+- `_init_collab` only reports compat state — it does not draw a
+  competing install popup. `bootstrap()` is the sole owner of the
+  install/update flow.
 - On opening a LIFT file it asks the daemon for a registered project
   whose `langcode` matches the picker's emitted `langcode` extra
   (Android) or whose `lift_path` / `working_dir` matches (desktop /
@@ -138,10 +144,11 @@ The viewer is wired as a peer client (current contract: client
   `azt_collab_client.pick_project()` on a worker thread. On Android
   this dispatches an Intent to the server APK's PickerActivity; if
   the APK isn't installed the call returns
-  `{'error': 'server_apk_not_installed'}` and the viewer shows
-  `azt_collab_client.ui.popups.install_server_apk_popup` — second
-  chance to install for users who declined the bootstrap prompt at
-  launch.
+  `{'error': 'server_apk_not_installed'}` and the viewer surfaces
+  that as a status-line error. Install is reached exclusively
+  through the bootstrap prompt at launch (relaunch the app to
+  re-trigger if the user previously declined; decline memory is
+  per-version in `$AZT_HOME/config.json`).
 - The header's `↻` refresh button calls
   `request_sync(langcode, contributor='')` (empty contributor lets
   the daemon's `resolve_contributor()` fall back to the user's
@@ -153,15 +160,15 @@ The viewer is wired as a peer client (current contract: client
   failure. Sync settings are reached through the daemon UI / server
   APK directly — there is no longer a separate button for them in
   the viewer.
-- On launch (with no CLI arg) the viewer reads
-  `azt_collab_client.last_project()` and, if a langcode is recorded,
-  resolves it via `open_project()` and lands on that LIFT
-  automatically. The same suite-wide `$AZT_HOME/config.json` store is
-  written by every peer that attaches to a project, so opening project
-  X in the recorder makes the next viewer launch land on X (and vice
-  versa). If `Project.lift_exists` is False (out-of-band wipe / external
-  `rm`) the viewer falls through to a status message rather than
-  crashing on a not-found.
+- On launch (with no CLI arg), once `bootstrap.on_done` fires, the
+  viewer reads `azt_collab_client.last_project()` and, if a langcode
+  is recorded, resolves it via `open_project()` and lands on that
+  LIFT automatically. The same suite-wide `$AZT_HOME/config.json`
+  store is written by every peer that attaches to a project, so
+  opening project X in the recorder makes the next viewer launch
+  land on X (and vice versa). If `Project.lift_exists` is False
+  (out-of-band wipe / external `rm`) the viewer falls through to a
+  status message rather than crashing on a not-found.
 - Per-entry audio playback (added in 0.7.0) resolves the sibling audio
   file via `azt_collab_client.audio_uri_for(self.api.filename, …)` —
   same call shape on desktop (returns

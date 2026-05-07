@@ -1,5 +1,70 @@
 # Changelog
 
+## 0.8.2 — 2026-05-07
+
+### Changed — gate startup RPCs on `bootstrap.on_done`
+
+- `_init_collab` and `_auto_load_last_project` no longer fire from
+  `on_start` at t=0. They run from `_on_bootstrap_done`, the
+  callback now passed as `bootstrap(on_done=…)`. Per
+  `azt_collab_client/CLAUDE.md` and the 0.28.5 fix
+  (`azt-collab/CHANGELOG.md` line 39+), `on_done` is now a
+  hard guarantee that the daemon is reachable: pre-0.28.5 fired
+  it before the install popup opened, which forced peers into
+  defensive try/except wrapping; 0.28.5+ holds `on_done` until
+  compat passes (server reachable + version OK), and 0.28.6
+  re-fires bootstrap after the system installer completes so the
+  callback fires automatically post-install. Net effect for the
+  viewer: no more "collab: server unreachable" status flicker
+  before the bootstrap install popup; the suite-wide
+  last-opened-project auto-load only fires on the healthy path.
+- The CLI-arg launch path (`python main.py /path/to/foo.lift`)
+  still loads the file at t=0 — it doesn't need the daemon to
+  read a LIFT file. `_on_bootstrap_done` skips
+  `_auto_load_last_project` in that case so the explicit CLI arg
+  isn't clobbered by the suite-wide last-project resolution.
+
+### Removed — over-defensive try/except in `_auto_load_last_project`
+
+- Dropped the two `try/except Exception` blocks around
+  `last_project()` and `open_project()`. Both client functions
+  swallow `ServerUnavailable` internally and return empty / None
+  (per `azt_collab_client/__init__.py`); the on_done gate now
+  also guarantees the daemon is reachable on Android. The
+  remaining `lift_exists` and `_peer_handle_for_project` branches
+  handle the legitimate "stale recorded langcode" cases.
+
+## 0.8.1 — 2026-05-07
+
+### Changed — bootstrap() owns the install flow exclusively
+
+- Removed both legacy `install_server_apk_popup` callsites that
+  predated the 0.8.0 bootstrap adoption: one at `_handle_pick`'s
+  `'server_apk_not_installed'` branch, one inside
+  `_handle_server_unavailable` (which was unreachable anyway —
+  `check_server_compat` swallows `ServerUnavailable` internally and
+  returns `{'error': 'server_unreachable'}`). The viewer was racing
+  bootstrap's "Install AZT Collaboration?" Yes/No popup against its
+  own `install_server_apk_popup` (different copy, different button
+  set), and the second popup intercepted bootstrap's `on_status`
+  progress lines so the user saw no "Downloading…" / "Installing…"
+  feedback.
+- Resulting flow is now the single one documented in
+  `azt_collab_client/CLAUDE.md`: one popup
+  ("Install AZT Collaboration?") → user taps Install → progress
+  visible via `_log_bootstrap_status` → Android system installer
+  dialog → install-completion polling fires "Installed." or
+  "Install pending." through the same on_status sink.
+- Knock-on cleanups: deleted `_handle_server_unavailable` and
+  `_set_collab_status` (no remaining callers), and dropped the
+  `install_server_apk_popup` and `ServerUnavailable` imports. The
+  `_handle_pick` branch for `'server_apk_not_installed'` is now the
+  generic error fall-through ("collab: pick failed —
+  server_apk_not_installed"), which surfaces the state without
+  drawing a popup. `_init_collab`'s `'server_unreachable'` status
+  line dropped its "use Select project to start" hint — bootstrap
+  is about to ask the user to install, no need to redirect them.
+
 ## 0.8.0 — 2026-05-06
 
 ### Added — adopt `azt_collab_client.ui.bootstrap` (one-call peer entry point)
