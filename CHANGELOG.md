@@ -130,7 +130,7 @@
 - 0.5.1 added `_langcode_from_uri()` as a fallback when the picker's
   result Intent carries an empty `langcode` extra. The fallback
   works for the project that triggered it
-  (`en-UY-x-kent.lift` whose dir happens to be the langcode), **but
+  (`xx-YY-x-demo.lift` whose dir happens to be the langcode), **but
   isn't reliable in general** — punycoded clone URLs, project
   renames, and any future daemon split between filesystem dir and
   stored langcode all break URI-segment parsing. The canonical fix
@@ -152,9 +152,9 @@
 ### Fixed — clone flow: empty langcode in result Intent broke collab attach
 
 - Logcat from a clone of
-  `https://github.com/kent-rasmussen/en-UY-x-kent.git`:
+  `https://github.com/<user>/<lang>.git`:
   ```
-  [pick_project] _on_result: path='content://org.atoznback.aztcollab/en-UY-x-kent/en-UY-x-kent.lift' langcode=''
+  [pick_project] _on_result: path='content://org.atoznback.aztcollab/xx-YY-x-demo/xx-YY-x-demo.lift' langcode=''
   ```
   The picker emitted the URI fine but the `langcode` extra came
   through empty. Daemon-side bug (`azt_collabd` 0.13.21 fixed the
