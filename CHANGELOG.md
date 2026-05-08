@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.9.0 — 2026-05-08
+
+### Predistribution check
+
+- Minor bump to mark the bootstrap-contract work (0.8.0 → 0.8.2)
+  as a tagged candidate for build + smoke test before publishing
+  the first viewer release feed at `kent-rasmussen/azt-viewer`.
+  No code changes vs. 0.8.2; this version stamps the rolled-up
+  state so `release_apk.sh` can publish `azt_viewer.apk` under
+  tag `v0.9.0` for the bootstrap self-update path to find.
+- Rolled-up scope:
+  - 0.8.0: adopted `azt_collab_client.ui.bootstrap` as the
+    one-call peer entry point; added `REQUEST_INSTALL_PACKAGES`
+    to `buildozer.spec.tmpl`.
+  - 0.8.1: removed the legacy `install_server_apk_popup`
+    callsites — bootstrap is the sole owner of the install flow.
+  - 0.8.2: gated `_init_collab` and `_auto_load_last_project` on
+    `bootstrap.on_done`; dropped over-defensive try/except per the
+    0.28.5 contract.
+
 ## 0.8.2 — 2026-05-07
 
 ### Changed — gate startup RPCs on `bootstrap.on_done`
