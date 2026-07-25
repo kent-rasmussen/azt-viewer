@@ -1,5 +1,459 @@
 # Changelog
 
+## 0.18.0 — 2026-05-15
+
+### Changed — refresh button uses `sync_project` (§ 17b)
+
+- Migrated `do_refresh` from `request_sync` (now an alias for the
+  commit-only `commit_project`) to `sync_project`. Per the client
+  contract § 17b (client 0.43.0+) `commit_project` is commit-only
+  and never pulls or pushes — the wrong call for a read-only
+  viewer that wants remote updates. `sync_project` is the user-
+  gestured RPC: synchronous, returns `Result` directly, does
+  commit + push + pull under one project lock, and retries
+  transient transport failures internally (peers don't see
+  `JOB_INTERRUPTED` on this path per § 15). `sync_project` blocks
+  on the network, so it runs on a worker thread and posts the
+  result back via `Clock`, matching the pattern `select_project`
+  already used.
+- Removed the old async job-polling machinery: `_sync_job_id`
+  StringProperty, `_sync_deadline` / `_sync_started` /
+  `_sync_retried` instance vars, `_poll_refresh_job` (the
+  `Clock.schedule_interval` callback that polled the job state and
+  handled the `JOB_INTERRUPTED` retry). Replaced by
+  `_finish_refresh`, a one-shot UI-thread tail that runs the same
+  § 17 routing on the synchronous `Result`.
+- Drop now-unused imports `poll_job`, `request_sync`; add
+  `sync_project`.
+
+### Added — `WORK_OFFLINE_ENABLED` routing (§ 17, § 17b)
+
+- New branch in `_finish_refresh`: when `sync_project` returns
+  `S.WORK_OFFLINE_ENABLED` (user explicitly turned the daemon's
+  work-offline toggle on, then tapped Sync), surface the
+  translated status and route to the daemon settings UI via
+  `open_server_ui()` so the user can flip the toggle off.
+  Auto-sync paths never see this code — `commit_project` ignores
+  the toggle entirely; only `sync_project` emits it.
+
+## 0.17.0 — 2026-05-15
+
+### Added — `on_resume` project-switch reconciliation (§ 14a)
+
+- `ViewerApp.on_resume` now reads `last_project()` and compares
+  it to the peer's currently-loaded `self.project.langcode`. When
+  they differ — the user switched projects from elsewhere
+  (the daemon settings UI's "Switch project" button since 0.41.x,
+  or any future path that calls `daemon.set_last_langcode`) — the
+  viewer reloads through a new `_load_project_by_langcode` helper
+  (which `_auto_load_last_project` also now delegates to, so the
+  on-load and on-resume paths share one implementation). Cheap
+  in-memory RPC daemon-side; wrapped in try/except so a transient
+  transport failure leaves the current view alone. Skips when no
+  project is loaded (CLI-only mode, initial state) so a resume
+  event doesn't trigger a daemon load before the normal load
+  flow completes.
+
+### Added — § 17 sync-result handling for new status codes
+
+- **`DATA_LOSS_RISK` / `COMMIT_REPEATEDLY_FAILED`** are now
+  surfaced via the existing error popup on every sync result
+  (before any routing branch consumes the result). Per the
+  client contract these MUST never be silenced — they signal
+  "files written by a peer on this device aren't reaching git
+  history", which is data-loss-class severity. The viewer is
+  read-only and never commits itself, but the daemon retries
+  stuck commits across peers; a viewer-triggered sync may carry
+  a status reflecting a recorder-side failure on the shared
+  project, and the user needs to be told to investigate before
+  more files accumulate.
+- **`CONTRIBUTOR_UNSET`** now routes user-initiated sync to the
+  daemon settings UI via `open_server_ui()`, matching the § 17
+  table. The status surfaces as "committer name not set —
+  opening sync settings"; the daemon refuses commits until the
+  name is set, so this is a real config gate even though the
+  read-only viewer isn't blocked by it itself.
+
+## 0.16.0 — 2026-05-14
+
+### Added — CAWL prefetch progress indicator (§ 10)
+
+- New 1 Hz `cawl_cache_status(langcode)` poll started from
+  `_set_collab_ready` and rendered into a new `cache_status_text`
+  StringProperty / header label. The daemon auto-fires
+  `cawl.auto_prefetch` from `_touch_project` on every langcode-
+  bound RPC (since client 0.41.21), so simply opening a project
+  warms the suite-shared CAWL image cache; per the client
+  contract (`azt_collab_client/CLIENT_INTEGRATION.md` § 10
+  "Daemon-driven prefetch + progress indicator (required when
+  prefetching)") the peer's obligation is the user-visible
+  "don't disconnect" message while that warm runs. Polling logic:
+  - Logs only on state change (no 1 Hz log spam).
+  - Cancels the schedule once `cached >= total`.
+  - Keeps polling while `offline` / `circuit_open` so the banner
+    flips back to live progress automatically when the daemon's
+    scheduler edge re-fires `auto_prefetch` (worst-case latency
+    one `connectivity_poll_s`, ~30 s).
+  - Pre-0.41.21 daemons return `cached == total == 0` (no flags);
+    the indicator stays hidden.
+- The viewer doesn't render CAWL images itself, but the cache is
+  shared device-wide with the recorder and any future image-
+  rendering peer, and the bandwidth-transparency rationale
+  ("users naturally disconnect Wi-Fi between gestures") applies
+  regardless. The indicator lives on a dedicated header line
+  below the existing collab-status line, height-collapsed when
+  empty so it disappears between project loads.
+
+### Fixed — drop `contributor=''` from `request_sync` (§ 12)
+
+- As of client 0.40.0 `request_sync` / `sync_project` no longer
+  accept a `contributor` parameter; the daemon resolves the
+  committer from its store at commit time. The viewer's two
+  call sites (`do_refresh`, the `JOB_INTERRUPTED` retry branch)
+  were still passing `contributor=''`, which raises `TypeError`
+  against the current wrapper and broke the refresh button on
+  every click. Drop the kwarg. If the daemon-side contributor is
+  unset, the job runs and surfaces `S.CONTRIBUTOR_UNSET` through
+  the normal `poll_job` result shape — same routing the existing
+  result handler already understands.
+
+### Changed — gate `prewarm()` on `ram_tier()` (§ 18)
+
+- `ViewerApp.build()` now consults
+  `azt_collab_client.lowpower.ram_tier()` and skips `prewarm()`
+  on `'low'` tier (≤ 3 GB total RAM) per the client contract's
+  low-power inventory ("Boot-time prewarm — yes — `totalMem` ≤
+  3 GB → skip"). The prewarm-cost-vs-overlap-saving math
+  inverts on budget devices; the bind happens lazily at first
+  RPC instead. Skipped runs log `[boot] prewarm skipped —
+  ram_tier=low` for harness diagnosis.
+
+## 0.15.3 — 2026-05-14
+
+### Fixed — exclude dev / build-time scripts from the APK
+
+- `buildozer.spec.tmpl`: added `examples` to `source.exclude_dirs`
+  and a new `source.exclude_patterns = generate_presplash.py,
+  lift_test.py`. The build log was compiling these into
+  `app/`:
+  - `generate_presplash.py` — build-time only (its output, the
+    presplash PNGs, is what the APK actually needs).
+  - `lift_test.py` — one-line scratch import smoke.
+  - `examples/{kill_recovery,non_kivy_pick,sister_app}.py` — the
+    `examples/` symlink to `../azt-collab/examples/` carries
+    sister-app smoke scripts that have no runtime role in the
+    viewer APK.
+
+## 0.15.0 — 2026-05-14
+
+### Added — multi-density presplash + diagnostic logging (§ 18)
+
+- `generate_presplash.py` now renders one variant per Android
+  density bucket (ldpi 0.75× through xxxhdpi 4×) into
+  `presplash_variants/drawable-<bucket>/presplash.png`, from a
+  suite-wide mdpi baseline of 320×533 per the client contract
+  (`azt_collab_client/CLIENT_INTEGRATION.md` § 18 — Multi-density
+  assets). All layout dimensions (icon, fonts, paddings) are
+  expressed in mdpi logical pixels and scaled per bucket so each
+  variant is rendered natively at build time — Android picks the
+  right one at install time, no on-device PIL-rescale during cold
+  start.
+- `buildozer.spec.tmpl` wires the six variants through
+  `android.add_resources = ...`. The unqualified `presplash.png`
+  (which the script also writes from the mdpi render) stays as
+  the rare-fallback Android consults when no qualifier matches.
+- `ViewerApp.build()` calls
+  `azt_collab_client.lowpower.log_presplash_variant(tag='presplash')`
+  after `prewarm()` so logcat carries a grep-able line like
+  `[presplash] device densityDpi=420 (xxhdpi); native 960x1599
+  source=480dpi (xxhdpi variant)` for verifying which bucket the
+  resource resolver picked on a given device.
+
+After regenerating the variants, expect `unzip -l <peer>.apk |
+grep drawable-` to list exactly one `presplash.png` per declared
+bucket, and a single `[presplash]` line at startup naming the
+device's bucket.
+
+## 0.14.2 — 2026-05-14
+
+### Fixed — `android.add_src` points at canonical path, not symlink
+
+- `buildozer.spec.tmpl` was setting
+  `android.add_src = android/src/main/java`, which traverses the
+  in-tree `android/ → ../azt-collab/android/` symlink. Per the
+  client contract (`azt_collab_client/CLIENT_INTEGRATION.md` § 2),
+  buildozer's `android.add_src` doesn't reliably follow symlinks
+  across versions; the canonical filesystem path
+  `../azt-collab/android/src/main/java` is required since client
+  0.33.0 so the peer-side `AZTServiceConnector` actually compiles
+  into the APK. Failure mode is silent: logcat shows
+  `[android_cp] AZTServiceConnector.ensureBound failed:
+  ClassNotFoundException` on every cold start, the bindService
+  never lands, and the Android-15 freezer mitigation is dark.
+  Block comments already documented the rule; only the value was
+  off. Requires `buildozer android clean` before next build —
+  cached dist trees don't repopulate `src/` on their own.
+
+## 0.14.1 — 2026-05-12
+
+### Removed — `_langcode_from_uri` peer-side fallback
+
+- Drop the URI-parsing fallback that recovered a project langcode
+  out of a picker-emitted `content://org.atoznback.aztcollab/…`
+  path when the daemon didn't stamp `langcode` on the pick result.
+  The fallback only fired against pre-0.14.2 daemons and violates
+  the standing notice in `azt_collab_client/NOTES_TO_DAEMON.md`
+  ("Daemon is now the *sole* authoritative source — no peer-side
+  fallbacks"): project langcode is a daemon-owned field, and the
+  peer must not guess at it. `_handle_pick` now reads
+  `result.get('langcode')` only; if the daemon ever returns empty,
+  `_collab_attach`'s URI branch surfaces the clear
+  "opened LIFT via URI but no matching project" status, which is
+  the prescribed "no silent empty" shape.
+
+## 0.14.0 — 2026-05-12
+
+### Added — prewarm in `App.build()` (client contract § 3, since 0.33.0)
+
+- `ViewerApp.build()` now calls
+  `azt_collab_client.ui.bootstrap.prewarm()` before laying out
+  the root widget. Overlaps the daemon's lazy-spawn with the
+  viewer's own Kivy init; idempotent and no-op on non-Android.
+  Without it, peer cold-start serializes Kivy boot → daemon boot
+  → first compat probe, which the contract's harness measures at
+  ~600–1000 ms wait on a slow tablet; with prewarm the wait
+  drops to ~50–60 ms.
+
+### Added — refresh-in-place preserves the user's anchor (§ 11)
+
+- New `_refresh_in_place` method. Snapshots the user's scroll
+  position and active search query, re-parses the LIFT via
+  `LiftAPI` (which re-opens through `LiftHandle` so the daemon's
+  freshly-pulled bytes land), re-renders the entry list with the
+  search re-applied, then restores scroll_y via a one-frame
+  `Clock.schedule_once` so the RecycleView's new layout settles
+  first. Both refresh entry points now use it:
+  - `_poll_refresh_job` (after a successful `request_sync` →
+    `S.PULLED` / `S.PUSHED` / `S.NOTHING_TO_COMMIT` etc.) — was
+    calling `load_file`, which reset scroll to top and re-issued
+    `list_projects()` via `_collab_attach`.
+  - `do_refresh` no-project branch (when the viewer was opened
+    with a CLI path and never attached a project) — was also
+    calling `load_file`.
+- Skips `_collab_attach` since the attached project hasn't
+  changed; the contract calls re-issuing the picker / re-setting
+  status text a navigation event, which sync isn't.
+
+## 0.13.0 — 2026-05-11
+
+### Predistribution rollup
+
+- Minor bump tagging the 0.12.x line for a fresh build + release.
+  No code changes vs. 0.12.2; the version stamps the rolled-up
+  state so `release_apk.sh` can publish `aztviewer.apk` under
+  tag `v0.13.0` for the bootstrap self-update path to find.
+- Rolled-up scope since 0.12.0:
+  - 0.12.0: Android `package.name` aligned to the suite "no
+    separator" convention (`azt_viewer` → `aztviewer`);
+    `peer_asset_filename` dropped from the bootstrap call so
+    it auto-derives.
+  - 0.12.1: User-initiated sync routes config-class failures
+    per the client contract — `NOT_A_REPO`/`NO_REMOTE`/
+    `AUTH_REQUIRED` open the daemon settings UI via
+    `open_server_ui()`, `APP_NOT_INSTALLED`/`APP_SUSPENDED`/
+    `REPO_NOT_AUTHORIZED` open the result's `url` param
+    (Android `Intent.ACTION_VIEW` / desktop `webbrowser.open`).
+  - 0.12.2: `AUTH_REFRESH_STALE` extracted before routing
+    consumes the result and appended to every routing-branch
+    status line, per the contract's hard rule on piggybacked
+    deadline warnings.
+
+## 0.12.2 — 2026-05-11
+
+### Fixed — surface AUTH_REFRESH_STALE before routing consumes the result
+
+The client contract was clarified (§ "Peer contract: routing on
+sync results") to spell out that `AUTH_REFRESH_STALE` piggybacks
+on the primary status code (`PUSHED + STALE`, `NOT_A_REPO +
+STALE`, etc.) and MUST be surfaced **before** the routing
+branches consume the result — otherwise the deadline warning
+is silently dropped on the way to the sync-settings page. The
+0.12.1 routing left exactly that bug: a sync that returned
+`NOT_A_REPO + AUTH_REFRESH_STALE` would call `open_server_ui()`
+and never tell the user their refresh token was broken.
+
+`_poll_refresh_job` now extracts the `AUTH_REFRESH_STALE` status
+up front via `translate_status(stale)` and appends it to every
+routing-branch status line through a `_status_with_stale(primary)`
+helper. Success-path / transient-error fall-through still uses
+`translate_result(result)`, which already concatenates
+`AUTH_REFRESH_STALE` into the rendered text — no double-render
+on that path. `translate_status` added to the
+`azt_collab_client` import block.
+
+## 0.12.1 — 2026-05-11
+
+### Added — route sync results per the client contract
+
+The client contract § "Peer contract: routing on sync results"
+codifies how user-initiated sync MUST respond to configuration-
+class failures: route the user to the surface where the
+problem can be fixed, rather than dropping a translated error
+string into the status line and leaving them to figure out
+what to tap. The viewer's `_poll_refresh_job` (the refresh-icon
+path) now does this:
+
+- **`S.NOT_A_REPO` / `S.NO_REMOTE`** → status line + `open_server_ui()`.
+  The viewer has no internal publish-settings screen; the server
+  APK's settings UI owns project remotes, so route there.
+- **`S.AUTH_REQUIRED`** → status line + `open_server_ui()` (same
+  surface; GitHub Connect lives there).
+- **`S.APP_NOT_INSTALLED` / `S.APP_SUSPENDED` / `S.REPO_NOT_AUTHORIZED`**
+  → if the result carries a `url` param (it does for these codes
+  per the contract), open it directly via `_open_url` (Android
+  `Intent.ACTION_VIEW` / desktop `webbrowser.open`). Fall back
+  to `open_server_ui()` when the param is absent.
+- **`S.SERVER_UNAVAILABLE` / `S.SERVER_ERROR` / `S.AUTH_REFRESH_STALE`**
+  fall through to the existing translated-status-line path —
+  the contract explicitly says NOT to route on these
+  (transient daemon-down vs. a deadline-aware reauth nag whose
+  text already names the next step).
+- `S.JOB_INTERRUPTED` retry-once-silently behaviour from
+  earlier releases is unchanged.
+
+New helpers: `_result_param(result, key)` walks
+`result.statuses[*].params` for the named key (the contract's
+example uses `result.first_param('url')`; the Result class
+itself doesn't expose that accessor, so we walk the list
+ourselves), and `_open_url(url)` handles the platform branch
+for `Intent.ACTION_VIEW` (Android) vs. `webbrowser.open`
+(desktop). `open_server_ui` added to the `azt_collab_client`
+import block.
+
+The viewer has no auto-sync path (it's read-only), so only the
+user-initiated half of the contract's two-context table applies
+here. If a future viewer release adds a post-load auto-sync,
+the auto-sync silent-on-config-class branch in the contract
+becomes load-bearing too.
+
+## 0.12.0 — 2026-05-11
+
+### Fixed — align Android package name with suite convention
+
+- `buildozer.spec.tmpl`: `package.name = azt_viewer` →
+  `package.name = aztviewer`. Suite naming convention (from the
+  AZT umbrella CLAUDE.md) is **Android package no separator**;
+  the viewer had been carrying the Python-pkg underscore form
+  through the Android-segment field. Until now self-update would
+  have worked because release_apk.sh derives the asset name from
+  `package.name` too, so both sides happened to match — but
+  every other suite peer carries the no-separator form
+  (`aztrecorder`, `aztcollab`) and the contract derives the
+  filename from the Android segment, so the viewer was the
+  outlier waiting to drift.
+- **Consequence:** the Android package ID changes from
+  `org.atoznback.azt_viewer` to `org.atoznback.aztviewer`. The
+  viewer has not yet published a GitHub release feed, so there
+  are no orphaned installs to migrate. The release feed at
+  `kent-rasmussen/azt-viewer` will publish `aztviewer.apk` (not
+  `azt_viewer.apk`) once the first build ships.
+
+### Changed — drop hardcoded `peer_asset_filename`
+
+- `main.py: _run_bootstrap` no longer passes
+  `peer_asset_filename='azt_viewer.apk'`. The contract
+  (`azt_collab_client/CLAUDE.md`,
+  `azt_collab_client/ui/update.py:554-571`) recommends omitting
+  the arg so it derives at runtime from the Android package's
+  last segment — which is now `aztviewer`, producing
+  `aztviewer.apk` automatically. This is the documented
+  anti-drift pattern: hardcoding the Python-pkg form (with
+  underscore) is exactly what 404'd recorder self-update for
+  several releases before that peer migrated.
+
+## 0.11.0 — 2026-05-11
+
+### Predistribution rollup
+
+- Minor bump tagging the 0.10.x line for a fresh build + release.
+  No code changes vs. 0.10.1; the version stamps the rolled-up
+  state so `release_apk.sh` can publish `azt_viewer.apk` under
+  tag `v0.11.0` for the bootstrap self-update path to find.
+- Rolled-up scope since 0.10.0:
+  - 0.10.0: Grant-collaborator-access button (client contract
+    § 10); `App.title` set (§ 7); first-launch picker cancel
+    closes the app (§ 5).
+  - 0.10.1: `configure(app_id=...)` runs synchronously in
+    `on_start` before bootstrap (hard rule 7); `on_done`
+    wired straight to `_auto_load_last_project` matching the
+    canonical bootstrap pattern; `_init_collab` /
+    `_on_bootstrap_done` deleted as redundant.
+
+## 0.10.1 — 2026-05-09
+
+### Changed — bring bootstrap wiring in line with the client contract
+
+- **Hard rule 7 (`configure(app_id=...)` before any RPC).**
+  `azt_collab_client.configure(app_id=APP_ID)` moved out of
+  `_init_collab` and into `on_start` synchronously, before
+  `_run_bootstrap` is scheduled. Previously configure ran inside
+  the on_done callback — which is too late, since `bootstrap()`
+  has already issued `check_server_compat()` by then. Currently
+  a no-op upstream, but the contract is explicit and no-op-now
+  doesn't mean no-op-forever.
+- **Match the canonical bootstrap pattern.** `on_done` now points
+  straight at `_auto_load_last_project` (matching the recorder
+  and `azt_collab_client/CLAUDE.md` § "Bootstrap"). Deleted the
+  intermediate `_on_bootstrap_done` shim that was redundantly
+  re-running `check_server_compat` — bootstrap already does that
+  probe; running it again wastes one RPC per launch and produces
+  a stale "collab: server X.Y.Z reachable" status line that
+  shadows bootstrap's own on_status messaging.
+- **Deleted `_init_collab` entirely.** Bootstrap's `on_status`
+  sink (already wired through `_log_bootstrap_status`) covers
+  all the compat-state messaging that `_init_collab` was
+  duplicating ("Checking installation…", "AZT Collaboration
+  installed but unreachable. Continuing offline.", etc.).
+- **CLI-arg early-return moved into `_auto_load_last_project`.**
+  Previously the on_done shim guarded against clobbering a
+  CLI-loaded file; now `_auto_load_last_project` checks
+  `sys.argv` itself and returns early. The on_done wiring stays
+  the canonical one-liner.
+- Dropped the `check_server_compat` import (only `_init_collab`
+  used it).
+
+## 0.10.0 — 2026-05-08
+
+### Added — Grant collaborator access button (client contract § 10)
+
+- New `IconButton` (id `invite_btn`, source `icon_share_path`) added
+  to the header row alongside the refresh icon. Same gating as
+  refresh: `disabled: not root.collab_ready` so it's only active
+  when a project is attached. Tapping calls
+  `ViewerApp.grant_collaborator`, which delegates to
+  `azt_collab_client.ui.grant_collaborator_popup(langcode=…)`.
+  Per the contract the popup itself looks the project up via
+  `project_status(langcode)` and surfaces NO_REMOTE /
+  NOT_GITHUB_REMOTE / AUTH_REQUIRED states — the viewer just hands
+  it the current langcode. New constant `ICON_SHARE` +
+  `icon_share_path` StringProperty mirror the existing
+  `ICON_SYNC` / `icon_sync_path` plumbing.
+
+### Catch-up — close remaining client-contract gaps
+
+- **§ 7 `App.title`.** `ViewerApp.title = APP_NAME` ('A-Z+T Viewer'
+  via `appinfo`). Previously unset, so bootstrap's modal Quit
+  button rendered "Quit" instead of "Quit A-Z+T Viewer".
+- **§ 5 first-launch picker cancel closes the app.** `_handle_pick`
+  now branches on `last_project()`: empty → `App.stop()` (clean
+  retry on next launch — user explicitly backed out of a
+  brand-new install with no project to fall back to); truthy →
+  surface the anomaly in status and continue (the picker
+  shouldn't have emitted `cancelled` for a returning user, but
+  we tolerate it).
+- **§ 8 `LiftHandle`** is already in use (`lift_api.py:155`) —
+  re-verified during the catch-up.
+
 ## 0.9.0 — 2026-05-08
 
 ### Predistribution check

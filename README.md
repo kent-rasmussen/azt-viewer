@@ -1,6 +1,6 @@
 # azt-viewer
 
-Version: **0.9.0**
+Version: **0.14.0**
 
 A simple LIFT-file viewer that doubles as a sister-app smoke test for
 [`azt-collab`](../azt-collab/). It opens any LIFT lexicon and lets you
@@ -29,7 +29,11 @@ Two things in one small Kivy app:
    `examples`, and `android/` from `../azt-collab/`. There is no bundled
    daemon — the viewer is a pure client. As of 0.3.0 the LIFT reader
    (`lift_api.py`) is self-contained and no longer depends on the
-   desktop app's `lift.py`.
+   desktop app's `lift.py`. As of 0.10.0 the header also exposes a
+   "grant collaborator access" share-icon button (active when a
+   project is loaded) that opens the canonical
+   `azt_collab_client.ui.grant_collaborator_popup` — per-project
+   GitHub invite per the client contract § 10.
 
 ## Layout
 
@@ -150,16 +154,40 @@ The viewer is wired as a peer client (current contract: client
   re-trigger if the user previously declined; decline memory is
   per-version in `$AZT_HOME/config.json`).
 - The header's `↻` refresh button calls
-  `request_sync(langcode, contributor='')` (empty contributor lets
-  the daemon's `resolve_contributor()` fall back to the user's
-  display name in `$AZT_HOME/config.json :: collab.contributor`),
-  polls `poll_job` to completion, and reloads the LIFT from disk so
-  the read-only client picks up remote changes. A `Result.has(
-  S.JOB_INTERRUPTED)` (daemon killed mid-job, respawned) is treated
-  as transient and retried once before being surfaced as a refresh
-  failure. Sync settings are reached through the daemon UI / server
-  APK directly — there is no longer a separate button for them in
-  the viewer.
+  `sync_project(langcode)` on a worker thread — per client contract
+  § 17b (since client 0.43.0) `sync_project` is the user-gestured
+  RPC: synchronous, returns `Result` directly, does commit + push
+  + pull under one project lock, and retries transient transport
+  failures internally (peers don't see `JOB_INTERRUPTED` on this
+  path). Per § 12 peers do not pass `contributor` on the wire;
+  the daemon resolves the committer from its store
+  (`$AZT_HOME/config.json :: collab.contributor`) at commit time.
+  When the worker thread returns, `_finish_refresh` reloads the
+  LIFT from disk via `_refresh_in_place` per the client contract
+  § 14 ("Smooth UI across reloads"): the user's scroll position
+  and active search query are preserved across the refresh — sync
+  is not a navigation event. The result is routed per § 17 (this
+  is user-initiated sync; the viewer has no auto-sync path):
+  `S.DATA_LOSS_RISK` / `S.COMMIT_REPEATEDLY_FAILED` always surface
+  via the error popup (never silenced — these are data-loss-class
+  signals, daemon may carry one through the viewer's sync attempt
+  reflecting another peer's stuck commits on the shared project);
+  `S.NOT_A_REPO` / `S.NO_REMOTE` / `S.AUTH_REQUIRED` /
+  `S.CONTRIBUTOR_UNSET` / `S.WORK_OFFLINE_ENABLED` all call
+  `open_server_ui()` so the user lands in the daemon's settings
+  surface (which owns publish + GitHub Connect + identity + the
+  work-offline toggle); `S.APP_NOT_INSTALLED` / `S.APP_SUSPENDED`
+  / `S.REPO_NOT_AUTHORIZED` open the `url` param from the result
+  directly (Android `Intent.ACTION_VIEW` / desktop
+  `webbrowser.open`), falling back to `open_server_ui()` when no
+  URL is present. Transient codes (`S.SERVER_UNAVAILABLE` /
+  `S.SERVER_ERROR`) translate to the status line per the
+  contract's explicit "do not route" guidance.
+  `S.AUTH_REFRESH_STALE` piggybacks on whichever primary code came
+  back: extracted up front via `translate_status` and appended to
+  every routing-branch status line, so the deadline warning is
+  never dropped when the primary code triggers a routing branch
+  (the contract's hard rule on this).
 - On launch (with no CLI arg), once `bootstrap.on_done` fires, the
   viewer reads `azt_collab_client.last_project()` and, if a langcode
   is recorded, resolves it via `open_project()` and lands on that
@@ -169,6 +197,13 @@ The viewer is wired as a peer client (current contract: client
   land on X (and vice versa). If `Project.lift_exists` is False
   (out-of-band wipe / external `rm`) the viewer falls through to a
   status message rather than crashing on a not-found.
+- The same comparison runs on `App.on_resume` (client contract
+  § 14a, since daemon 0.41.x): if `last_project()` differs from the
+  currently-loaded project the viewer reloads through the shared
+  `_load_project_by_langcode` helper. That catches the case where
+  the user tapped "Switch project" in the daemon settings UI while
+  the viewer was paused — without it, returning to the foreground
+  would render the stale project.
 - Per-entry audio playback (added in 0.7.0) resolves the sibling audio
   file via `azt_collab_client.audio_uri_for(self.api.filename, …)` —
   same call shape on desktop (returns
